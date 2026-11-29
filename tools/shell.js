@@ -326,16 +326,25 @@ function dropPartialUtf8Tail(/** @type {Buffer} */ buf) {
 
 /**
  * Decode file bytes. `'utf8'` is exactly `buf.toString('utf8')`. `'utf8-else-1252'`: valid UTF-8 (BOM kept) wins,
- * else the WHOLE buffer is windows-1252. `truncated` = the buffer was cut at a byte cap, so a partial trailing
- * UTF-8 sequence is dropped before the validity check (and from the UTF-8 result).
+ * else the WHOLE buffer is windows-1252. `truncated` = the buffer was cut at a byte cap: `peek` (up to 3 bytes past
+ * the cap, decision only) decides UTF-8 vs 1252, and a UTF-8 result drops the partial trailing sequence.
  * @param {Buffer} buf
  * @param {'utf8'|'utf8-else-1252'} mode
  * @param {boolean} [truncated]
+ * @param {Buffer} [peek]
  * @returns {{text: string, enc: 'utf8'|'1252'}}
  */
-function decodeBytes(buf, mode, truncated = false) {
+function decodeBytes(buf, mode, truncated = false, peek = Buffer.alloc(0)) {
   if (mode !== 'utf8-else-1252') return { text: buf.toString('utf8'), enc: 'utf8' };
-  const head = truncated ? dropPartialUtf8Tail(buf) : buf;
+  if (truncated) {
+    // The byte at the cut may be a UTF-8 lead OR a 1252 letter. Decide on cap bytes + up to 3 peeked bytes
+    // (never shown): stream mode tolerates an incomplete sequence only where the input runs out.
+    let utf8 = true;
+    try { new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat([buf, peek]), { stream: true }); } catch { utf8 = false; }
+    if (utf8) return { text: dropPartialUtf8Tail(buf).toString('utf8'), enc: 'utf8' };
+    return { text: buf.toString('latin1').replace(/[\x80-\x9f]/g, (c) => WIN1252_HIGH[c.charCodeAt(0) - 0x80]), enc: '1252' };
+  }
+  const head = buf;
   try {
     UTF8_STRICT.decode(head);
     return { text: head.toString('utf8'), enc: 'utf8' };
@@ -395,7 +404,12 @@ async function readEntry(rawPath, maxBytes, options = {}) {
       // offset 0 is the fast path — no need to read the whole thing just to discard the tail.
       const buf = Buffer.alloc(cap);
       await fh.read(buf, 0, cap, 0);
-      return decodeBytes(buf, mode, true).text + `\n\n[truncated: ${stat.size - cap} more bytes not shown]`;
+      let peek = Buffer.alloc(0);
+      if (mode === 'utf8-else-1252') {
+        const p3 = Buffer.alloc(3);
+        peek = p3.subarray(0, (await fh.read(p3, 0, 3, cap)).bytesRead);
+      }
+      return decodeBytes(buf, mode, true, peek).text + `\n\n[truncated: ${stat.size - cap} more bytes not shown]`;
     }
     // stat.size is <= cap here, but NOT trustworthy: procfs/sysfs files (e.g. /proc/self/status,
     // /proc/kallsyms) commonly report a size that has nothing to do with their real content, and a
@@ -406,7 +420,13 @@ async function readEntry(rawPath, maxBytes, options = {}) {
     if (hitLimit) {
       // We only know we read cap+1+ bytes, not the real total (stat.size lied) — never invent a
       // "more bytes not shown" count for a size we don't actually know.
-      return decodeBytes(buf.subarray(0, cap), mode, true).text + `\n\n[truncated at ${cap} bytes: file size unknown]`;
+      // Decode mode only: buf already holds 1 byte past the cap; read up to 2 more (bounded: cap + 3 total).
+      let peek = buf.subarray(cap);
+      if (mode === 'utf8-else-1252') {
+        const p2 = Buffer.alloc(2);
+        peek = Buffer.concat([peek, p2.subarray(0, (await fh.read(p2, 0, 2, null)).bytesRead)]);
+      }
+      return decodeBytes(buf.subarray(0, cap), mode, true, peek).text + `\n\n[truncated at ${cap} bytes: file size unknown]`;
     }
     return decodeBytes(buf, mode).text;
   } finally {
@@ -1217,8 +1237,8 @@ function execCommand({ command, cwd, timeout, maxBuffer, env }) {
  *   `noFollowSymlinks:true` — pair `canRead` with `noFollowSymlinks:true`.
  *   `grepTimeoutMs` (default 5000): the OPERATOR's wall-clock ceiling on one `shell_grep` call (canRead walk included); a finite number > 0 and <= 2^31-1, else `ValidationError` (type only). The model's own `timeout` arg can only lower it, never raise it.
  *   `decode` (opt-in, `'utf8'` default => byte-identical to before; `'utf8-else-1252'`): for `shell_read`, `shell_grep` and `shell_edit`, a file whose bytes are valid UTF-8
- *   (BOM kept) decodes as UTF-8, otherwise the WHOLE file decodes as Windows-1252 (WHATWG table), per file per call. A `shell_read` cut at the byte cap first drops a
- *   trailing incomplete UTF-8 sequence, so a cut mid-letter is not mistaken for 1252. `shell_edit` writes a 1252 file back in 1252 and THROWS (naming the code point only,
+ *   (BOM kept) decodes as UTF-8, otherwise the WHOLE file decodes as Windows-1252 (WHATWG table), per file per call. A `shell_read` cut at the byte cap peeks up to 3 bytes past it (never shown) to decide UTF-8 vs 1252, and a UTF-8 file drops the
+ *   trailing incomplete sequence, so a cut mid-letter is not mistaken for 1252 and a 1252 letter at the cut is kept. `shell_edit` writes a 1252 file back in 1252 and THROWS (naming the code point only,
  *   file unchanged) on a character 1252 cannot hold; its size cap counts the encoded bytes. `shell_write` is unchanged (always UTF-8, so rewriting a 1252 file whole converts it).
  *   Operator-only: a model-supplied `decode` arg is ignored, and never reaches the grep worker. Any other value throws `ValidationError` at creation (type only).
  *   `shrinkGuard` (BA-30, opt-in; unset => byte-identical): refuses a whole-file `shell_write` that would gut an

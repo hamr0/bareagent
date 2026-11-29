@@ -68,6 +68,44 @@ describe('decode: shell_read', () => {
     assert.equal(await tools(MODE).shell_read.execute({ path: p }), 'ï»¿Aé');
   });
 
+  it('a 1252 letter at the cut is kept, not trimmed as a UTF-8 lead', async () => {
+    const t = tools(MODE);
+    const a = seed(Buffer.from([0x43, 0x61, 0x66, 0xE9, 0x20, 0x6D, 0x6F, 0x72, 0x65]));
+    assert.equal(await t.shell_read.execute({ path: a, maxBytes: 4 }), 'Café\n\n[truncated: 5 more bytes not shown]');
+    const b = seed(Buffer.from([0x78, 0xE9, 0x41, 0x41]));
+    assert.equal(await t.shell_read.execute({ path: b, maxBytes: 2 }), 'xé\n\n[truncated: 2 more bytes not shown]');
+  });
+
+  it('a cut exactly on a valid multibyte boundary keeps the whole letter', async () => {
+    const p = seed(Buffer.from('abcéZZ', 'utf8')); // 61 62 63 C3 A9 5A 5A
+    assert.equal(await tools(MODE).shell_read.execute({ path: p, maxBytes: 5 }), 'abcé\n\n[truncated: 2 more bytes not shown]');
+  });
+
+  it('size-unknown (hitLimit) path: 1252 letter kept, UTF-8 half letter dropped, read stays bounded', { skip: process.platform !== 'linux' }, async () => {
+    const { execFileSync } = require('node:child_process');
+    const fifo = (bytes) => {
+      const f = path.join(root, `fifo${n++}`);
+      execFileSync('mkfifo', [f]);
+      const w = fs.openSync(f, 'r+'); // keeps a writer open so the read side never blocks
+      fs.writeSync(w, bytes);
+      return { f, w };
+    };
+    const t = tools(MODE);
+    const a = fifo(Buffer.from([0x43, 0x61, 0x66, 0xE9, 0x20, 0x6D, 0x6F, 0x72, 0x65]));
+    assert.equal(await t.shell_read.execute({ path: a.f, maxBytes: 4 }), 'Café\n\n[truncated at 4 bytes: file size unknown]');
+    fs.closeSync(a.w);
+    const b = fifo(Buffer.from('abcéZZ', 'utf8'));
+    assert.equal(await t.shell_read.execute({ path: b.f, maxBytes: 4 }), 'abc\n\n[truncated at 4 bytes: file size unknown]');
+    fs.closeSync(b.w);
+    // unbounded source: must return promptly with cap NULs
+    assert.equal(await t.shell_read.execute({ path: '/dev/zero', maxBytes: 8 }), '\0'.repeat(8) + '\n\n[truncated at 8 bytes: file size unknown]');
+  });
+
+  it('operator-set decode is not flipped back by a model-supplied decode:"utf8"', async () => {
+    const p = seed(CAFE_1252);
+    assert.equal(await tools(MODE).shell_read.execute({ path: p, decode: 'utf8' }), 'Café');
+  });
+
   it('a model-supplied decode arg is ignored', async () => {
     const p = seed(CAFE_1252);
     assert.equal(await tools().shell_read.execute({ path: p, decode: 'utf8-else-1252' }), 'Caf�');
@@ -130,6 +168,15 @@ describe('decode: shell_edit', () => {
     const r = await tools().shell_edit.execute({ path: p, oldText: 'Café', newText: 'x', decode: 'utf8-else-1252' });
     assert.match(r, /not found/);
     assert.deepEqual(fs.readFileSync(p), CAFE_1252);
+  });
+});
+
+describe('decode: shell_edit with operator-set mode', () => {
+  it('a model-supplied decode:"utf8" does not flip an operator-set instance back', async () => {
+    const p = seed(CAFE_1252);
+    const r = await tools(MODE).shell_edit.execute({ path: p, oldText: 'Café', newText: 'Cafe', decode: 'utf8' });
+    assert.match(r, /1 replacement/);
+    assert.deepEqual(fs.readFileSync(p), Buffer.from('Cafe'));
   });
 });
 
