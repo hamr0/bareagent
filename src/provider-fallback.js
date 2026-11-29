@@ -34,7 +34,6 @@ class FallbackProvider {
     if (!Array.isArray(providers) || providers.length === 0) {
       throw new Error('[FallbackProvider] requires at least one provider');
     }
-    this.name = 'fallback';
     this.providers = providers;
     this.shouldFallback = options.shouldFallback || (() => true);
     this.onFallback = options.onFallback || null;
@@ -53,11 +52,12 @@ class FallbackProvider {
   /**
    * True when some cycle-owning member carries NO policy of its own. A Loop-level `policy` never reaches a
    * native member's tool calls, so it is only safe when every such member is gated itself; the Loop's
-   * policy guard reads this (mirrors its direct-provider rule `ownsCycle && !provider.policy`).
+   * policy guard reads this (mirrors its direct-provider rule `ownsCycle && !provider.policy`). A nested
+   * chain member answers through its own `ungatedCycleOwner`.
    * @type {boolean}
    */
   get ungatedCycleOwner() {
-    return this.providers.some((p) => !!p.ownsCycle && !p.policy);
+    return this.providers.some((p) => p.ungatedCycleOwner ?? (!!p.ownsCycle && !p.policy));
   }
 
   /**

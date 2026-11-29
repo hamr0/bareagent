@@ -74,8 +74,16 @@ describe('FallbackProvider', () => {
       assert.equal(new FallbackProvider([ok(), own]).ownsCycle, true);
       assert.ok(!new FallbackProvider([ok(), ok()]).ownsCycle);
     });
-    it('name is fallback (error text never says provider unknown)', () => {
-      assert.throws(() => new Loop({ provider: new FallbackProvider([own]), trim: () => {} }), /provider 'fallback'/);
+    it('a plain-object provider without a name still reads provider \'unknown\' in the error', () => {
+      assert.throws(() => new Loop({ provider: { ...own }, trim: () => {} }), /provider 'unknown'/);
+    });
+    it('error text names the class (never provider unknown), while the metering `provider` stays null', async () => {
+      assert.throws(() => new Loop({ provider: new FallbackProvider([own]), trim: () => {} }), /provider 'FallbackProvider'/);
+      const payloads = [];
+      const loop = new Loop({ provider: new FallbackProvider([ok()]), onLlmResult: (p) => payloads.push(p) });
+      await loop.run([{ role: 'user', content: 'hi' }]);
+      assert.ok(payloads.length > 0);
+      assert.equal(payloads[0].provider, null);
     });
   });
 
@@ -99,6 +107,14 @@ describe('FallbackProvider', () => {
       ['Fallback([http, native own policy])', () => new FallbackProvider([ok(), gatedNative()]), { policy: false, trim: true, assemble: true, checkArgs: true }],
       ['Fallback([native own policy, native no policy])', () => new FallbackProvider([gatedNative(), native()]), { policy: true, trim: true, assemble: true, checkArgs: true }],
       ['Fallback([http, http])', () => new FallbackProvider([ok(), ok()]), { policy: false, trim: false, assemble: false, checkArgs: false }],
+      // nested chains: the inner chain's own getters must be consulted, not just its `ownsCycle`/`policy` fields
+      ['flat Fallback([http, native own policy]) (probe case)', () => new FallbackProvider([ok(), gatedNative()]), { policy: false, trim: true, assemble: true, checkArgs: true }],
+      ['nested Fallback([Fallback([native own policy])])', () => new FallbackProvider([new FallbackProvider([gatedNative()])]), { policy: false, trim: true, assemble: true, checkArgs: true }],
+      ['nested Fallback([http, Fallback([native own policy])])', () => new FallbackProvider([ok(), new FallbackProvider([gatedNative()])]), { policy: false, trim: true, assemble: true, checkArgs: true }],
+      ['flat Fallback([http, native no policy]) (probe case)', () => new FallbackProvider([ok(), native()]), { policy: true, trim: true, assemble: true, checkArgs: true }],
+      ['nested Fallback([Fallback([native no policy])])', () => new FallbackProvider([new FallbackProvider([native()])]), { policy: true, trim: true, assemble: true, checkArgs: true }],
+      ['nested Fallback([http, Fallback([native own policy, native no policy])])', () => new FallbackProvider([ok(), new FallbackProvider([gatedNative(), native()])]), { policy: true, trim: true, assemble: true, checkArgs: true }],
+      ['deep Fallback([Fallback([Fallback([native own policy])])])', () => new FallbackProvider([new FallbackProvider([new FallbackProvider([gatedNative()])])]), { policy: false, trim: true, assemble: true, checkArgs: true }],
     ];
     for (const [label, make, expected] of rows) {
       for (const opt of Object.keys(opts)) {
