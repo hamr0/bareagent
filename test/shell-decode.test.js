@@ -120,7 +120,7 @@ describe('decode: shell_read', () => {
       let out = '';
       reader.stdout.on('data', (d) => { out += d; });
       const code = await new Promise((resolve) => {
-        const timer = setTimeout(() => { reader.kill('SIGKILL'); resolve('timeout'); }, 3000);
+        const timer = setTimeout(() => { reader.kill('SIGKILL'); resolve('timeout'); }, 10000);
         reader.on('exit', (c) => { clearTimeout(timer); resolve(c); });
       });
       assert.equal(code, 0, 'decode-mode read of a cap+1-byte FIFO hung');

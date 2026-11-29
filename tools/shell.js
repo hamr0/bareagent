@@ -1238,7 +1238,7 @@ function execCommand({ command, cwd, timeout, maxBuffer, env }) {
  *   (BOM kept) decodes as UTF-8, otherwise the WHOLE file decodes as Windows-1252 (WHATWG table), per file per call. A `shell_read` cut at the byte cap peeks up to 3 bytes past it (never shown; known-size files only, a pipe/procfs read never reads past the cap) to decide UTF-8 vs 1252, and a UTF-8 file drops the
  *   trailing incomplete sequence, so a cut mid-letter is not mistaken for 1252 and a 1252 letter at the cut is kept. `shell_edit` writes a 1252 file back in 1252 and THROWS (naming the code point only,
  *   file unchanged) on a character 1252 cannot hold; its size cap counts the encoded bytes. `shell_write` is unchanged (always UTF-8, so rewriting a 1252 file whole converts it).
- *   Operator-only: a model-supplied `decode` arg is ignored, and never reaches the grep worker. Any other value throws `ValidationError` at creation (type only).
+ *   Operator-only: a model-supplied `decode` arg is ignored (the grep worker only ever gets the operator's mode). Any other value throws `ValidationError` at creation (type only).
  *   `shrinkGuard` (BA-30, opt-in; unset => byte-identical): refuses a whole-file `shell_write` that would gut an
  *   existing file — THROWN `ToolError` (so `maxIdenticalToolErrors` applies), file untouched. `true` =
  *   `{minOldBytes:2048, maxShrinkRatio:0.5}`; an object may override either plus `guardPath(absPath)=>boolean|Promise<boolean>`
