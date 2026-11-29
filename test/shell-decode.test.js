@@ -101,6 +101,35 @@ describe('decode: shell_read', () => {
     assert.equal(await t.shell_read.execute({ path: '/dev/zero', maxBytes: 8 }), '\0'.repeat(8) + '\n\n[truncated at 8 bytes: file size unknown]');
   });
 
+  it('REGRESSION: FIFO with exactly cap+1 bytes and its writer still open returns promptly (no extra read past the cap)', { skip: process.platform !== 'linux' }, async () => {
+    const { execFileSync, spawn } = require('node:child_process');
+    const f = path.join(root, `fifo${n++}`);
+    execFileSync('mkfifo', [f]);
+    // Child writer: writes cap+1 = 5 bytes, then keeps the FIFO open (sleeps) so the reader never sees EOF.
+    const writer = spawn(process.execPath, ['-e',
+      `const fs=require('fs');const w=fs.openSync(process.argv[1],'w');fs.writeSync(w,Buffer.from('abcde'));setTimeout(()=>{},60000)`, f],
+      { stdio: 'ignore' });
+    try {
+      // The read runs in a CHILD process so a hang fails the test (deadline) and the blocked threadpool
+      // read dies with the child instead of keeping this process alive.
+      const reader = spawn(process.execPath, ['-e',
+        `const {createShellTools}=require(${JSON.stringify(require.resolve('../tools/shell'))});
+         const t=createShellTools({decode:'utf8-else-1252'}).tools.find(x=>x.name==='shell_read');
+         t.execute({path:process.argv[1],maxBytes:4}).then(r=>{process.stdout.write(r);process.exit(0)})`, f],
+        { stdio: ['ignore', 'pipe', 'ignore'] });
+      let out = '';
+      reader.stdout.on('data', (d) => { out += d; });
+      const code = await new Promise((resolve) => {
+        const timer = setTimeout(() => { reader.kill('SIGKILL'); resolve('timeout'); }, 3000);
+        reader.on('exit', (c) => { clearTimeout(timer); resolve(c); });
+      });
+      assert.equal(code, 0, 'decode-mode read of a cap+1-byte FIFO hung');
+      assert.equal(out, 'abcd\n\n[truncated at 4 bytes: file size unknown]');
+    } finally {
+      writer.kill('SIGKILL');
+    }
+  });
+
   it('operator-set decode is not flipped back by a model-supplied decode:"utf8"', async () => {
     const p = seed(CAFE_1252);
     assert.equal(await tools(MODE).shell_read.execute({ path: p, decode: 'utf8' }), 'Café');
