@@ -34,6 +34,7 @@ class FallbackProvider {
     if (!Array.isArray(providers) || providers.length === 0) {
       throw new Error('[FallbackProvider] requires at least one provider');
     }
+    this.name = 'fallback';
     this.providers = providers;
     this.shouldFallback = options.shouldFallback || (() => true);
     this.onFallback = options.onFallback || null;
@@ -41,12 +42,22 @@ class FallbackProvider {
 
   /**
    * True when ANY member owns its own turn cycle (e.g. CLIPipe native tool mode), so the Loop's
-   * construction-time guards (assemble/trim, policy, checkArgs) fire through the chain instead of
-   * leaving those options silently dead — the chain may fall through to that member at any call.
+   * construction-time guards for options a native member would leave silently dead (assemble/trim,
+   * checkArgs) fire through the chain — the chain may fall through to that member at any call.
    * @type {boolean}
    */
   get ownsCycle() {
     return this.providers.some((p) => !!p.ownsCycle);
+  }
+
+  /**
+   * True when some cycle-owning member carries NO policy of its own. A Loop-level `policy` never reaches a
+   * native member's tool calls, so it is only safe when every such member is gated itself; the Loop's
+   * policy guard reads this (mirrors its direct-provider rule `ownsCycle && !provider.policy`).
+   * @type {boolean}
+   */
+  get ungatedCycleOwner() {
+    return this.providers.some((p) => !!p.ownsCycle && !p.policy);
   }
 
   /**

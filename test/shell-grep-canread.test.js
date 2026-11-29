@@ -222,7 +222,7 @@ describe('shell_grep canRead (F259)', () => {
         await assert.rejects(
           grepOf({ canRead: () => new Promise((r) => setTimeout(() => r(true), 100)) })
             .execute({ pattern: '^(a|aa)+$', path: one, timeout: 1000 }),
-          (e) => /shared with the canRead walk, which used \d+ms/.test(e.message) && /raise timeout/.test(e.message) &&
+          (e) => /shared with the canRead walk, which used \d+ms/.test(e.message) && /set by the operator \(grepTimeoutMs\)/.test(e.message) &&
             !/likely catastrophic backtracking/.test(e.message),
         );
         assert.ok(Date.now() - t0 < 3000, `took ${Date.now() - t0}ms`);
@@ -230,15 +230,15 @@ describe('shell_grep canRead (F259)', () => {
     });
   });
 
-  describe('huge / non-finite timeout is clamped (no TimeoutOverflowWarning)', () => {
-    for (const [label, opts] of [['unset', {}], ['set', { canRead: () => new Promise((r) => setTimeout(() => r(true), 5)) }]]) {
-      for (const timeout of [3_000_000_000, Infinity]) {
-        it(`timeout:${timeout} canRead ${label} succeeds`, async () => {
+  describe('operator grepTimeoutMs: huge operator bound / model timeout never overflows the timer', () => {
+    for (const [label, extra] of [['unset', {}], ['set', { canRead: () => new Promise((r) => setTimeout(() => r(true), 5)) }]]) {
+      for (const timeout of [3_000_000_000, Infinity, undefined]) {
+        it(`operator MAX, model timeout:${timeout} canRead ${label} succeeds`, async () => {
           const warnings = [];
           const onW = (w) => warnings.push(w.name);
           process.on('warning', onW);
           try {
-            const r = await run(opts, { timeout });
+            const r = await run({ ...extra, grepTimeoutMs: 2_147_483_647 }, { timeout });
             assert.ok(r.hits.length > 0);
             await new Promise((r2) => setTimeout(r2, 50));
           } finally { process.off('warning', onW); }
@@ -247,23 +247,75 @@ describe('shell_grep canRead (F259)', () => {
       }
     }
   });
-  describe('model-supplied timeout may only tighten the bound', () => {
+
+  describe('grepTimeoutMs validation', () => {
+    for (const bad of [0, -1, NaN, Infinity, '5000', 2_147_483_648, null, {}]) {
+      it(`rejects ${typeof bad === 'object' ? JSON.stringify(bad) : String(bad)}`, () => {
+        assert.throws(() => createShellTools({ grepTimeoutMs: bad }),
+          (e) => e instanceof ValidationError && /grepTimeoutMs/.test(e.message) && !/5000/.test(e.message));
+      });
+    }
+    it('accepts 1 and 2^31-1', () => {
+      createShellTools({ grepTimeoutMs: 1 });
+      createShellTools({ grepTimeoutMs: 2_147_483_647 });
+    });
+  });
+
+  describe('operator grepTimeoutMs bounds the call; the model can only lower it', () => {
     let slowDir;
     before(() => {
       slowDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'canread-cap-'));
       fs.writeFileSync(path.join(slowDir, 'f.txt'), 'MARKER_X\n');
     });
     after(() => fs.rmSync(slowDir, { recursive: true, force: true }));
-    it('timeout:600000 with a hung canRead still rejects near the 5000ms default', { timeout: 20000 }, async () => {
+    it('operator 200ms + hung canRead + model timeout 600000 rejects near 200ms', async () => {
+      const t0 = Date.now();
+      await assert.rejects(
+        grepOf({ grepTimeoutMs: 200, canRead: () => new Promise(() => {}) })
+          .execute({ pattern: 'MARKER_X', path: slowDir, timeout: 600_000 }),
+        /canRead walk exceeded 200ms time budget/,
+      );
+      assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0}ms`);
+    });
+    it('default operator bound is 5000ms: model timeout 600000 still rejects', { timeout: 20000 }, async () => {
       const t0 = Date.now();
       const outcome = await Promise.race([
         grepOf({ canRead: () => new Promise(() => {}) })
           .execute({ pattern: 'MARKER_X', path: slowDir, timeout: 600_000 })
-          .then(() => 'resolved', (e) => (/time budget/.test(e.message) ? 'rejected' : 'other: ' + e.message)),
+          .then(() => 'resolved', (e) => (/exceeded 5000ms time budget/.test(e.message) ? 'rejected' : 'other: ' + e.message)),
         new Promise((r) => setTimeout(() => r('still-running'), 9000)),
       ]);
       assert.equal(outcome, 'rejected');
       assert.ok(Date.now() - t0 < 8000, `took ${Date.now() - t0}ms`);
+    });
+    it('operator bound higher than the old 5000 default is honored (model timeout unset): 700ms walk passes under a 4000ms bound', async () => {
+      // Distinguishes "operator bound used" from a hardcoded 5000 cap only upward, so also pin the lower side:
+      const slow = () => new Promise((r) => setTimeout(() => r(true), 700));
+      const ok = await grepOf({ grepTimeoutMs: 4000, canRead: slow }).execute({ pattern: 'MARKER_X', path: slowDir });
+      assert.ok(ok.hits.length > 0);
+      // same walk, operator 300ms => fails (unset model timeout falls to the operator bound, not 5000)
+      await assert.rejects(
+        grepOf({ grepTimeoutMs: 300, canRead: slow }).execute({ pattern: 'MARKER_X', path: slowDir }),
+        /exceeded 300ms time budget/,
+      );
+    });
+    it('model timeout lowers below the operator bound', async () => {
+      const t0 = Date.now();
+      await assert.rejects(
+        grepOf({ grepTimeoutMs: 60_000, canRead: () => new Promise(() => {}) })
+          .execute({ pattern: 'MARKER_X', path: slowDir, timeout: 250 }),
+        /exceeded 250ms time budget/,
+      );
+      assert.ok(Date.now() - t0 < 1500);
+    });
+    it('operator bound ABOVE 5000 is honored: a hung walk is not cut at 5000', { timeout: 20000 }, async () => {
+      const outcome = await Promise.race([
+        grepOf({ grepTimeoutMs: 12_000, canRead: () => new Promise(() => {}) })
+          .execute({ pattern: 'MARKER_X', path: slowDir })
+          .then(() => 'resolved', () => 'rejected'),
+        new Promise((r) => setTimeout(() => r('still-running'), 6000)),
+      ]);
+      assert.equal(outcome, 'still-running');
     });
   });
 });

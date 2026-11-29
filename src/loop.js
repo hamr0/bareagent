@@ -362,7 +362,11 @@ class Loop {
     // provider no tool call ever reaches the Loop, so a `Loop({policy})` is a fence that is simply
     // not there — the run looks governed and is not. Refuse it: the gate must be wired on the
     // provider, where every tool call actually crosses.
-    if (this.provider && this.provider.ownsCycle && this.policy && !this.provider.policy) {
+    // A chain (FallbackProvider) answers via `ungatedCycleOwner`: Loop policy gates its non-native members and
+    // each native member's own policy gates it, so only a native member WITHOUT a policy leaves the fence absent.
+    const ungatedOwner = this.provider
+      && (this.provider.ungatedCycleOwner ?? (!!this.provider.ownsCycle && !this.provider.policy));
+    if (this.policy && ungatedOwner) {
       throw new Error(
         `[Loop] provider '${this.provider.name || 'unknown'}' owns its own turn cycle, so Loop-level policy would `
         + 'NEVER run — no tool call reaches the Loop. Wire the gate on the provider instead '
