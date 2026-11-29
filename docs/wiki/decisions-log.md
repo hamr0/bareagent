@@ -11,6 +11,12 @@ Running record of design decisions from bareagent's PRD §22 — resolved during
 
 > Coverage note: v0.16.2→v0.27.0 (eval-assist suite 0.17–0.19, RLM/`recurse` 0.20–0.24, BA-8/9/10/11/14 seams 0.22–0.30) were decided in their own PRDs (`eval-assist-prd.md`, `RLM_PRD.md`), which remain canonical for those. Entries below fold former standalone side-docs (`provider-fidelity-prd.md`, `BA-13-…-plan.md`, `litectx-enumerate-spec.md`) back into the main PRD; granular evidence lives in CHANGELOG/git history. (prd.md:798-810)
 
+## unreleased / `createShellTools({ decode })` — UTF-8 with a Windows-1252 fallback (2026-11-29)
+- **Why:** fwdloop M21 am3 — a 1252 file ("Café" = `43 61 66 E9`) read as "Caf\uFFFD", and `shell_edit` could write `EF BF BD` back over the `E9`. Agreed with fwdloop before building.
+- **Named mode, not a function:** `'utf8'` (default, byte-identical) or `'utf8-else-1252'`. A function option was rejected: it would make the encoding a caller-code question, and edit needs a matching encoder. Operator-only; a model arg is ignored and the grep worker payload stays an explicit allow-list.
+- **Hand-written WHATWG table, not `TextDecoder('windows-1252')`:** a Node build without full ICU throws on that label, and edit needs the reverse table anyway. The UTF-8 validity check uses `TextDecoder('utf-8', {fatal:true, ignoreBOM:true})`, which is always available.
+- **Per file, whole buffer:** valid UTF-8 wins, else the whole buffer is 1252 (no mixed decoding). A cut-off read drops a trailing incomplete UTF-8 sequence before the check. Edit writes back in the encoding it read; an unencodable character throws naming the code point only. `shell_write` stays UTF-8 (documented, not guarded).
+
 ## unreleased / recurse() v2 rebuild plan — real RLM + brakes (2026-11-11)
 - **Rebuild, not patch:** `recurse()` is a decompose-and-delegate agent with a count-scan bolted on, not an RLM (no input handle, unbounded root window, uncapped width, six dispatch paths). Plan, evidence and keep-list: `docs/product/rlm-prd.md` §0.1.
 - **Failed verdict is incomplete:** a `failed`/`needs_revision` verifier verdict returns `{incomplete, blocker:'verify-failed'}`.

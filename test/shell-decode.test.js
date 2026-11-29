@@ -1,0 +1,145 @@
+'use strict';
+
+const { describe, it, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { createShellTools } = require('../tools/shell');
+const { ValidationError } = require('../src/errors');
+
+let root;
+let n = 0;
+before(() => { root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'decode-')); });
+after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+const tools = (opts) => Object.fromEntries(createShellTools(opts).tools.map((t) => [t.name, t]));
+const seed = (bytes) => {
+  const p = path.join(root, `f${n++}.txt`);
+  fs.writeFileSync(p, bytes);
+  return p;
+};
+const CAFE_1252 = Buffer.from([0x43, 0x61, 0x66, 0xE9]);
+const MODE = { decode: 'utf8-else-1252' };
+
+describe('decode: shell_read', () => {
+  it('default mode reads a 1252 file with U+FFFD exactly as before', async () => {
+    const p = seed(CAFE_1252);
+    assert.equal(await tools().shell_read.execute({ path: p }), 'Caf�');
+    assert.equal(await tools({ decode: 'utf8' }).shell_read.execute({ path: p }), 'Caf�');
+  });
+
+  it('1252 "Café" reads as Café; UTF-8 Café, ASCII and a UTF-8 BOM are unchanged', async () => {
+    const t = tools(MODE);
+    assert.equal(await t.shell_read.execute({ path: seed(CAFE_1252) }), 'Café');
+    assert.equal(await t.shell_read.execute({ path: seed(Buffer.from('Café', 'utf8')) }), 'Café');
+    assert.equal(await t.shell_read.execute({ path: seed('plain ascii') }), 'plain ascii');
+    assert.equal(await t.shell_read.execute({ path: seed(Buffer.from([0xEF, 0xBB, 0xBF, 0x41])) }), '﻿A');
+  });
+
+  it('bytes 80-9F decode to the WHATWG windows-1252 table', async () => {
+    const bytes = Buffer.from(Array.from({ length: 32 }, (_, i) => 0x80 + i));
+    const got = await tools(MODE).shell_read.execute({ path: seed(bytes) });
+    const want = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008DŽ\u008F'
+      + '\u0090‘’“”•–—˜™š›œ\u009DžŸ';
+    assert.equal(got, want);
+    let ref = null;
+    try { ref = new TextDecoder('windows-1252').decode(bytes); } catch { /* no full ICU: the literal above is the check */ }
+    if (ref !== null) assert.equal(got, ref);
+  });
+
+  it('a cap landing mid-letter keeps UTF-8 (no half letter, no 1252 junk); message bytes unchanged', async () => {
+    const p = seed(Buffer.from('abcé', 'utf8')); // 61 62 63 C3 A9
+    assert.equal(await tools(MODE).shell_read.execute({ path: p, maxBytes: 4 }), 'abc\n\n[truncated: 1 more bytes not shown]');
+    const q = seed(Buffer.from('a€', 'utf8')); // 61 E2 82 AC: cut after 1 and after 2 bytes of the letter
+    assert.equal(await tools(MODE).shell_read.execute({ path: q, maxBytes: 2 }), 'a\n\n[truncated: 2 more bytes not shown]');
+    assert.equal(await tools(MODE).shell_read.execute({ path: q, maxBytes: 3 }), 'a\n\n[truncated: 1 more bytes not shown]');
+    // default mode keeps today's trailing U+FFFD
+    assert.equal(await tools().shell_read.execute({ path: p, maxBytes: 4 }), 'abc�\n\n[truncated: 1 more bytes not shown]');
+  });
+
+  it('a cut with invalid UTF-8 earlier decodes the whole cut buffer as 1252', async () => {
+    const p = seed(Buffer.from([0xE9, 0x41, 0xC3, 0xA9, 0x41])); // invalid E9 41, then é
+    assert.equal(await tools(MODE).shell_read.execute({ path: p, maxBytes: 3 }), 'éAÃ\n\n[truncated: 2 more bytes not shown]');
+  });
+
+  it('EF BB BF followed by invalid UTF-8 decodes the whole buffer as 1252', async () => {
+    const p = seed(Buffer.from([0xEF, 0xBB, 0xBF, 0x41, 0xE9]));
+    assert.equal(await tools(MODE).shell_read.execute({ path: p }), 'ï»¿Aé');
+  });
+
+  it('a model-supplied decode arg is ignored', async () => {
+    const p = seed(CAFE_1252);
+    assert.equal(await tools().shell_read.execute({ path: p, decode: 'utf8-else-1252' }), 'Caf�');
+  });
+});
+
+describe('decode: shell_grep', () => {
+  it('finds Café in a 1252 file with the mode on, not in default mode', async () => {
+    const dir = fs.mkdtempSync(path.join(root, 'g-'));
+    fs.writeFileSync(path.join(dir, 'a.txt'), Buffer.concat([CAFE_1252, Buffer.from('\n')]));
+    const on = await tools(MODE).shell_grep.execute({ pattern: 'Café', path: dir });
+    assert.equal(on.hits.length, 1);
+    assert.equal(on.hits[0].text, 'Café');
+    const off = await tools().shell_grep.execute({ pattern: 'Café', path: dir });
+    assert.equal(off.hits.length, 0);
+  });
+
+  it('a model-supplied decode arg never reaches the worker', async () => {
+    const dir = fs.mkdtempSync(path.join(root, 'g-'));
+    fs.writeFileSync(path.join(dir, 'a.txt'), CAFE_1252);
+    const r = await tools().shell_grep.execute({ pattern: 'Café', path: dir, decode: 'utf8-else-1252' });
+    assert.equal(r.hits.length, 0);
+  });
+});
+
+describe('decode: shell_edit', () => {
+  it('edits a 1252 file in place and writes 1252 back (E9, not C3 A9); other bytes untouched', async () => {
+    const p = seed(Buffer.concat([Buffer.from([0x78, 0x80, 0x0A]), CAFE_1252, Buffer.from(' y\n')]));
+    const r = await tools(MODE).shell_edit.execute({ path: p, oldText: 'Café y', newText: 'Café z €' });
+    assert.match(r, /1 replacement/);
+    assert.deepEqual(fs.readFileSync(p), Buffer.concat([Buffer.from([0x78, 0x80, 0x0A]), CAFE_1252, Buffer.from(' z '), Buffer.from([0x80, 0x0A])]));
+  });
+
+  it('a UTF-8 file stays UTF-8', async () => {
+    const p = seed(Buffer.from('é a', 'utf8'));
+    await tools(MODE).shell_edit.execute({ path: p, oldText: 'a', newText: '✓' });
+    assert.equal(fs.readFileSync(p, 'utf8'), 'é ✓');
+  });
+
+  it('throws naming the code point for a char 1252 cannot hold; file byte-identical', async () => {
+    const p = seed(CAFE_1252);
+    const before = fs.readFileSync(p);
+    await assert.rejects(
+      tools(MODE).shell_edit.execute({ path: p, oldText: 'Café', newText: 'Café ✓' }),
+      (e) => /U\+2713/.test(e.message) && !e.message.includes('✓'),
+    );
+    assert.deepEqual(fs.readFileSync(p), before);
+    assert.deepEqual(fs.readdirSync(root).filter((f) => f.endsWith('.tmp')), []);
+  });
+
+  it('the size cap counts the encoded length', async () => {
+    const q = seed(Buffer.from([0x61, 0xE9, 0xE9, 0xE9, 0xE9])); // a + 4 é = 5 bytes (UTF-8 form of the result would be 10)
+    await tools(MODE).shell_edit.execute({ path: q, oldText: 'a', newText: 'aé', maxBytes: 6 });
+    assert.equal(fs.readFileSync(q).length, 6);
+    await assert.rejects(tools(MODE).shell_edit.execute({ path: q, oldText: 'a', newText: 'aé', maxBytes: 6 }), /7 bytes, over the 6-byte cap/);
+  });
+
+  it('a model-supplied decode arg is ignored', async () => {
+    const p = seed(CAFE_1252);
+    const r = await tools().shell_edit.execute({ path: p, oldText: 'Café', newText: 'x', decode: 'utf8-else-1252' });
+    assert.match(r, /not found/);
+    assert.deepEqual(fs.readFileSync(p), CAFE_1252);
+  });
+});
+
+describe('decode: validation', () => {
+  it('rejects anything but the two names, type only', () => {
+    for (const bad of ['latin1', null, 5, () => 'utf8', {}, '']) {
+      assert.throws(() => createShellTools({ decode: bad }), (e) => e instanceof ValidationError && !e.message.includes('latin1'));
+    }
+    createShellTools({ decode: 'utf8' });
+    createShellTools({ decode: 'utf8-else-1252' });
+    createShellTools({});
+  });
+});
