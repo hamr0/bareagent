@@ -284,14 +284,106 @@ async function readBounded(fh, limit) {
   return { buf: Buffer.concat(chunks, total), hitLimit: total > limit };
 }
 
+// ---- opt-in `decode` (UTF-8 with a Windows-1252 fallback) ------------------------------------------------
+// WHATWG windows-1252 0x80-0x9F block, hand-written (NOT TextDecoder('windows-1252'): a Node build without
+// full ICU throws on that label, and shell_edit needs the reverse table anyway). 00-7F and A0-FF map to the
+// same code point; the five unused bytes (81 8D 8F 90 9D) map to the matching C1 control code points.
+const WIN1252_HIGH = [
+  0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+  0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+  0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+  0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+].map((c) => String.fromCodePoint(c));
+/** @type {Map<number, number>} code point -> byte, for the 0x80-0x9F block only (everything else is identity). */
+const WIN1252_REVERSE = new Map(WIN1252_HIGH.map((ch, i) => [/** @type {number} */ (ch.codePointAt(0)), 0x80 + i]));
+const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const DECODE_MODES = ['utf8', 'utf8-else-1252'];
+
+/**
+ * Validate `createShellTools({ decode })`. Unset => `'utf8'`. Throws `ValidationError` naming the TYPE only.
+ * @param {unknown} decode
+ * @returns {'utf8'|'utf8-else-1252'}
+ */
+function normalizeDecode(decode) {
+  if (decode === undefined) return 'utf8';
+  if (typeof decode !== 'string' || !DECODE_MODES.includes(decode)) {
+    throw new ValidationError(`createShellTools: decode must be 'utf8' or 'utf8-else-1252' (got ${typeName(decode)})`);
+  }
+  return /** @type {'utf8'|'utf8-else-1252'} */ (decode);
+}
+
+/** Drop a trailing INCOMPLETE UTF-8 sequence (at most 3 bytes) left by a byte-cap cut. */
+function dropPartialUtf8Tail(/** @type {Buffer} */ buf) {
+  for (let i = buf.length - 1; i >= 0 && i >= buf.length - 3; i--) {
+    const b = buf[i];
+    if ((b & 0xC0) === 0x80) continue;                 // continuation byte: keep looking for its lead
+    if (b < 0xC2 || b > 0xF4) return buf;              // ASCII or not a lead: nothing partial
+    const need = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : 2;
+    return buf.length - i < need ? buf.subarray(0, i) : buf;
+  }
+  return buf;
+}
+
+/**
+ * Decode file bytes. `'utf8'` is exactly `buf.toString('utf8')`. `'utf8-else-1252'`: valid UTF-8 (BOM kept) wins,
+ * else the WHOLE buffer is windows-1252. `truncated` = the buffer was cut at a byte cap: `peek` (up to 3 bytes past
+ * the cap on a known-size file, 1 on a size-unknown read; decision only) decides UTF-8 vs 1252, and a UTF-8 result drops the partial trailing sequence.
+ * @param {Buffer} buf
+ * @param {'utf8'|'utf8-else-1252'} mode
+ * @param {boolean} [truncated]
+ * @param {Buffer} [peek]
+ * @returns {{text: string, enc: 'utf8'|'1252'}}
+ */
+function decodeBytes(buf, mode, truncated = false, peek = Buffer.alloc(0)) {
+  if (mode !== 'utf8-else-1252') return { text: buf.toString('utf8'), enc: 'utf8' };
+  if (truncated) {
+    // The byte at the cut may be a UTF-8 lead OR a 1252 letter. Decide on cap bytes + up to 3 peeked bytes
+    // (never shown): stream mode tolerates an incomplete sequence only where the input runs out.
+    let utf8 = true;
+    try { new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat([buf, peek]), { stream: true }); } catch { utf8 = false; }
+    if (utf8) return { text: dropPartialUtf8Tail(buf).toString('utf8'), enc: 'utf8' };
+    return { text: buf.toString('latin1').replace(/[\x80-\x9f]/g, (c) => WIN1252_HIGH[c.charCodeAt(0) - 0x80]), enc: '1252' };
+  }
+  const head = buf;
+  try {
+    UTF8_STRICT.decode(head);
+    return { text: head.toString('utf8'), enc: 'utf8' };
+  } catch {
+    return { text: buf.toString('latin1').replace(/[\x80-\x9f]/g, (c) => WIN1252_HIGH[c.charCodeAt(0) - 0x80]), enc: '1252' };
+  }
+}
+
+/**
+ * Encode text as windows-1252. Throws (naming the first unencodable CODE POINT only, never the text).
+ * @param {string} text
+ * @returns {Buffer}
+ */
+function encode1252(text) {
+  const out = Buffer.allocUnsafe(text.length);
+  let n = 0;
+  for (const ch of text) {
+    const cp = /** @type {number} */ (ch.codePointAt(0));
+    if (cp < 0x80 || (cp >= 0xA0 && cp <= 0xFF)) out[n++] = cp;
+    else {
+      const b = WIN1252_REVERSE.get(cp);
+      if (b === undefined) {
+        throw new Error(`shell_edit: the file is windows-1252 and cannot hold U+${cp.toString(16).toUpperCase().padStart(4, '0')} — refusing to edit, the file is unchanged`);
+      }
+      out[n++] = b;
+    }
+  }
+  return out.subarray(0, n);
+}
+
 /**
  * @param {string} rawPath
  * @param {number} [maxBytes]
- * @param {{noFollowSymlinks?: boolean}} [options]
+ * @param {{noFollowSymlinks?: boolean, decode?: 'utf8'|'utf8-else-1252'}} [options]
  */
 async function readEntry(rawPath, maxBytes, options = {}) {
   const resolved = resolveToolPath(rawPath);
   const cap = maxBytes || DEFAULT_READ_MAX_BYTES;
+  const mode = options.decode || 'utf8';
 
   const fh = await openFile('shell_read', resolved, fsConstants.O_RDONLY, undefined, options);
   try {
@@ -312,7 +404,13 @@ async function readEntry(rawPath, maxBytes, options = {}) {
       // offset 0 is the fast path — no need to read the whole thing just to discard the tail.
       const buf = Buffer.alloc(cap);
       await fh.read(buf, 0, cap, 0);
-      return buf.toString('utf8') + `\n\n[truncated: ${stat.size - cap} more bytes not shown]`;
+      // Peek = up to 3 bytes past the cap (decision only); a positional read on a regular file never blocks.
+      let peek = Buffer.alloc(0);
+      if (mode === 'utf8-else-1252') {
+        const p3 = Buffer.alloc(3);
+        peek = p3.subarray(0, (await fh.read(p3, 0, 3, cap)).bytesRead);
+      }
+      return decodeBytes(buf, mode, true, peek).text + `\n\n[truncated: ${stat.size - cap} more bytes not shown]`;
     }
     // stat.size is <= cap here, but NOT trustworthy: procfs/sysfs files (e.g. /proc/self/status,
     // /proc/kallsyms) commonly report a size that has nothing to do with their real content, and a
@@ -323,9 +421,12 @@ async function readEntry(rawPath, maxBytes, options = {}) {
     if (hitLimit) {
       // We only know we read cap+1+ bytes, not the real total (stat.size lied) — never invent a
       // "more bytes not shown" count for a size we don't actually know.
-      return buf.subarray(0, cap).toString('utf8') + `\n\n[truncated at ${cap} bytes: file size unknown]`;
+      // Peek = the 1 byte past the cap that buf already holds. NO extra read: on a pipe/FIFO/tty/procfs a
+      // further read can block forever (FIFO with cap+1 bytes buffered and its writer still open).
+      const peek = buf.subarray(cap);
+      return decodeBytes(buf.subarray(0, cap), mode, true, peek).text + `\n\n[truncated at ${cap} bytes: file size unknown]`;
     }
-    return buf.toString('utf8');
+    return decodeBytes(buf, mode).text;
   } finally {
     await fh.close().catch(() => {});
   }
@@ -568,7 +669,7 @@ async function writeFile({ path: rawPath, content, append = false, maxBytes }, o
  * `newText` and would corrupt any edit whose replacement contains a `$`. We index + slice, so every byte of
  * `newText` lands verbatim.
  * @param {{path: string, oldText: string, newText: string, maxBytes?: number}} args
- * @param {{noFollowSymlinks?: boolean}} [options]
+ * @param {{noFollowSymlinks?: boolean, decode?: 'utf8'|'utf8-else-1252'}} [options]
  * @returns {Promise<string>}
  */
 async function editFile({ path: rawPath, oldText, newText, maxBytes }, options = {}) {
@@ -598,6 +699,8 @@ async function editFile({ path: rawPath, oldText, newText, maxBytes }, options =
   // or rename — a refusal must leave both the target and a would-be link's target untouched.
   // fs-layer errors (ENOENT for a missing file, EISDIR for a directory) throw — same surface as shell_read.
   let content;
+  /** @type {'utf8'|'1252'} */
+  let enc = 'utf8';
   let stat;
   const fh = await openFile('shell_edit', resolved, fsConstants.O_RDONLY, undefined, options);
   try {
@@ -611,7 +714,7 @@ async function editFile({ path: rawPath, oldText, newText, maxBytes }, options =
     if (hitLimit) {
       throw new Error(`shell_edit: file is larger than the ${cap}-byte cap (pass maxBytes to raise it) — no change made`);
     }
-    content = buf.toString('utf8');
+    ({ text: content, enc } = decodeBytes(buf, options.decode || 'utf8'));
   } finally {
     await fh.close().catch(() => {});
   }
@@ -631,7 +734,10 @@ async function editFile({ path: rawPath, oldText, newText, maxBytes }, options =
   const patched = content.slice(0, idx) + newText + content.slice(idx + oldText.length);
 
   // `cap` was hoisted above the read (readBounded needed it); reused here unchanged.
-  const bytes = Buffer.byteLength(patched, 'utf8');
+  // A windows-1252 file is written back in 1252 (a char it can't hold throws here, before any temp exists);
+  // the cap checks the ENCODED length, 1 byte per char.
+  const out1252 = enc === '1252' ? encode1252(patched) : null;
+  const bytes = out1252 ? out1252.length : Buffer.byteLength(patched, 'utf8');
   if (bytes > cap) {
     throw new Error(`shell_edit result is ${bytes} bytes, over the ${cap}-byte cap (pass maxBytes to raise it)`);
   }
@@ -644,7 +750,7 @@ async function editFile({ path: rawPath, oldText, newText, maxBytes }, options =
     // colliding name fails the write instead. Create owner-only (0o600) so the patched body — which may hold
     // a secret from a sensitive source file — is never briefly world-readable in the window before chmod sets
     // the original's real mode. (This temp pattern is new to shell_edit, so it carries its own hardening.)
-    await fs.writeFile(tmp, patched, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    await fs.writeFile(tmp, out1252 || patched, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
     await fs.chmod(tmp, stat.mode & 0o777);
     await fs.rename(tmp, resolved);
   } catch (err) {
@@ -742,6 +848,7 @@ function looksCatastrophic(pattern) {
  *   worker thread; on overrun the worker is terminated and the call rejects, so a pattern that slips
  *   past `looksCatastrophic` can no longer hang the host event loop. When `canRead` is set it bounds
  *   the WHOLE call, the canRead walk included.
+ * @property {'utf8'|'utf8-else-1252'} [decode] - INTERNAL, operator-set (`createShellTools({ decode })`); a model-supplied value is never forwarded (`grepPath` builds the worker payload from an explicit allow-list).
  * @property {boolean} [noFollowSymlinks] - When true, refuses a symlinked ROOT path (thrown, loud)
  *   and skips (silently, like any other read error) a file that is or becomes a symlink during the
  *   walk. Threaded into `workerData` so the worker thread's file reads honor it too.
@@ -836,7 +943,7 @@ async function walkChecked(dir, recursive, canRead, out, budget) {
  * @param {string[]} [providedFiles] - INTERNAL, never from tool args: the `canRead`-vetted file list
  *   (passed by grep-worker.js from its own workerData key, set only by `grepPath`).
  */
-async function _grepCore({ pattern, path: rawPath, recursive = true, maxMatches, flags = 'i', noFollowSymlinks = false }, providedFiles) {
+async function _grepCore({ pattern, path: rawPath, recursive = true, maxMatches, flags = 'i', noFollowSymlinks = false, decode = 'utf8' }, providedFiles) {
   const resolved = resolveToolPath(rawPath);
   const cap = maxMatches || DEFAULT_GREP_MAX_MATCHES;
   let re;
@@ -868,7 +975,7 @@ async function _grepCore({ pattern, path: rawPath, recursive = true, maxMatches,
     try {
       const fh = await openFile('shell_grep', file, fsConstants.O_RDONLY, undefined, { noFollowSymlinks });
       try {
-        content = (await fh.readFile()).toString('utf8');
+        content = decodeBytes(await fh.readFile(), decode).text;
       } finally {
         await fh.close();
       }
@@ -901,7 +1008,7 @@ async function _grepCore({ pattern, path: rawPath, recursive = true, maxMatches,
  *   on the main thread and the worker receives only the vetted file list.
  * @param {number} [grepTimeoutMs] - operator ceiling (validated by `createShellTools`); the model's `timeout` can only lower it.
  */
-async function grepPath(args, canRead, grepTimeoutMs = DEFAULT_GREP_TIMEOUT_MS) {
+async function grepPath(args, canRead, grepTimeoutMs = DEFAULT_GREP_TIMEOUT_MS, decode = 'utf8') {
   const { pattern, flags = 'i', timeout, path: rawPath, noFollowSymlinks = false } = args;
   if (looksCatastrophic(pattern)) {
     throw new Error(
@@ -943,7 +1050,7 @@ async function grepPath(args, canRead, grepTimeoutMs = DEFAULT_GREP_TIMEOUT_MS) 
 
   // Explicit allow-list: model-controlled tool args are NEVER spread into the worker payload.
   const { recursive, maxMatches } = args;
-  const workerArgs = { pattern, path: rawPath, recursive, maxMatches, flags, timeout, noFollowSymlinks };
+  const workerArgs = { pattern, path: rawPath, recursive, maxMatches, flags, timeout, noFollowSymlinks, decode };
   /** @type {string[]|undefined} */
   let vettedFiles;
   // ONE budget for the WHOLE call (canRead walk + worker): the deadline starts before the walk.
@@ -1097,7 +1204,7 @@ function execCommand({ command, cwd, timeout, maxBuffer, env }) {
  * Create the six shell tools. Configuration is mostly per-call via tool args; gating is the
  * caller's responsibility via `new Loop({ policy })`.
  *
- * @param {{noFollowSymlinks?: boolean, canRead?: CanRead, grepTimeoutMs?: number, shrinkGuard?: true|{minOldBytes?: number, maxShrinkRatio?: number, guardPath?: (absPath: string) => boolean|Promise<boolean>}}} [options] - `noFollowSymlinks` (default `false`, byte-
+ * @param {{noFollowSymlinks?: boolean, canRead?: CanRead, grepTimeoutMs?: number, decode?: 'utf8'|'utf8-else-1252', shrinkGuard?: true|{minOldBytes?: number, maxShrinkRatio?: number, guardPath?: (absPath: string) => boolean|Promise<boolean>}}} [options] - `noFollowSymlinks` (default `false`, byte-
  *   identical to the pre-existing behavior when omitted): when `true`, `shell_read`, `shell_write`,
  *   `shell_edit`, and `shell_grep` refuse to open a path whose FINAL path component is a symlink
  *   (file, dir, or dangling) — THROWN, `err.code:'ELOOP'`, never a silently-followed link. Scope is
@@ -1127,6 +1234,11 @@ function execCommand({ command, cwd, timeout, maxBuffer, env }) {
  *   time; a path swapped for a symlink between vetting and the worker's read is followed unless
  *   `noFollowSymlinks:true` — pair `canRead` with `noFollowSymlinks:true`.
  *   `grepTimeoutMs` (default 5000): the OPERATOR's wall-clock ceiling on one `shell_grep` call (canRead walk included); a finite number > 0 and <= 2^31-1, else `ValidationError` (type only). The model's own `timeout` arg can only lower it, never raise it.
+ *   `decode` (opt-in, `'utf8'` default => byte-identical to before; `'utf8-else-1252'`): for `shell_read`, `shell_grep` and `shell_edit`, a file whose bytes are valid UTF-8
+ *   (BOM kept) decodes as UTF-8, otherwise the WHOLE file decodes as Windows-1252 (WHATWG table), per file per call. A `shell_read` cut at the byte cap peeks up to 3 bytes past it (never shown; known-size files only, a pipe/procfs read never reads past the cap) to decide UTF-8 vs 1252, and a UTF-8 file drops the
+ *   trailing incomplete sequence, so a cut mid-letter is not mistaken for 1252 and a 1252 letter at the cut is kept. `shell_edit` writes a 1252 file back in 1252 and THROWS (naming the code point only,
+ *   file unchanged) on a character 1252 cannot hold; its size cap counts the encoded bytes. `shell_write` is unchanged (always UTF-8, so rewriting a 1252 file whole converts it).
+ *   Operator-only: a model-supplied `decode` arg is ignored (the grep worker only ever gets the operator's mode). Any other value throws `ValidationError` at creation (type only).
  *   `shrinkGuard` (BA-30, opt-in; unset => byte-identical): refuses a whole-file `shell_write` that would gut an
  *   existing file — THROWN `ToolError` (so `maxIdenticalToolErrors` applies), file untouched. `true` =
  *   `{minOldBytes:2048, maxShrinkRatio:0.5}`; an object may override either plus `guardPath(absPath)=>boolean|Promise<boolean>`
@@ -1139,7 +1251,7 @@ function execCommand({ command, cwd, timeout, maxBuffer, env }) {
  *   creation, naming the type only. `shell_edit` is unaffected; there is deliberately no override flag.
  * @returns {{tools: ToolDef[]}}
  * @when you want to give an agent shell/file tools (read, grep, write, edit, run, exec) — cross-platform, pure Node, zero deps
- * @fails throws ValidationError at creation for a non-function canRead or a bad shrinkGuard shape; gating is the caller's via Loop({ policy }) and fs.writeScope, shell_edit refuses a non-unique anchor as a tool result (file untouched), and with noFollowSymlinks:true the four file tools throw ELOOP on a symlinked final path component.
+ * @fails throws ValidationError at creation for a non-function canRead, a bad shrinkGuard shape or a bad decode value; gating is the caller's via Loop({ policy }) and fs.writeScope, shell_edit refuses a non-unique anchor as a tool result (file untouched), and with noFollowSymlinks:true the four file tools throw ELOOP on a symlinked final path component.
  * @example
  *   const { tools } = createShellTools();
  *   const loop = new Loop({ provider, tools, policy });
@@ -1148,6 +1260,7 @@ function execCommand({ command, cwd, timeout, maxBuffer, env }) {
 function createShellTools(options = {}) {
   const { noFollowSymlinks = false, canRead } = options;
   const shrinkGuard = normalizeShrinkGuard(options.shrinkGuard);
+  const decode = normalizeDecode(options.decode);
   const grepTimeoutMs = options.grepTimeoutMs === undefined ? DEFAULT_GREP_TIMEOUT_MS : options.grepTimeoutMs;
   if (typeof grepTimeoutMs !== 'number' || !Number.isFinite(grepTimeoutMs) || grepTimeoutMs <= 0 || grepTimeoutMs > MAX_TIMER_MS) {
     throw new ValidationError(`createShellTools: grepTimeoutMs must be a finite number > 0 and <= ${MAX_TIMER_MS} (got ${typeName(options.grepTimeoutMs)})`);
@@ -1169,7 +1282,7 @@ function createShellTools(options = {}) {
         required: ['path'],
       },
       execute: async (/** @type {{path: string, maxBytes?: number}} */ { path: p, maxBytes }) =>
-        readEntry(p, maxBytes, { noFollowSymlinks }),
+        readEntry(p, maxBytes, { noFollowSymlinks, decode }),
     },
     {
       name: 'shell_grep',
@@ -1185,7 +1298,7 @@ function createShellTools(options = {}) {
         },
         required: ['pattern', 'path'],
       },
-      execute: async (/** @type {GrepArgs} */ args) => grepPath({ ...args, noFollowSymlinks }, canRead, grepTimeoutMs),
+      execute: async (/** @type {GrepArgs} */ args) => grepPath({ ...args, noFollowSymlinks }, canRead, grepTimeoutMs, decode),
     },
     {
       name: 'shell_write',
@@ -1229,7 +1342,7 @@ function createShellTools(options = {}) {
       // The args are model-authored and UNTRUSTED — oldText/newText may be absent (an output-token-capped
       // generation), so the boundary type stays loose and editFile enforces the BA-4 contract at runtime.
       execute: async (/** @type {{path: string, oldText?: string, newText?: string, maxBytes?: number}} */ args) =>
-        editFile(/** @type {any} */ (args), { noFollowSymlinks }),
+        editFile(/** @type {any} */ (args), { noFollowSymlinks, decode }),
     },
     {
       name: 'shell_run',
