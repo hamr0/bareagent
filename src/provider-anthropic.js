@@ -7,7 +7,7 @@ const { requestWithTemperatureFallback } = require('./provider-temperature');
 const { normalizeStopReason } = require('./provider-stop-reason');
 const { resolveTimeoutMs, applyRequestBounds, guardResponseSettles } = require('./provider-http');
 const { hasUsageSignal } = require('./provider-usage');
-const { normalizeThinkingMode, resolveThinkingMode, requestWithThinkingMode, assessThinking } = require('./thinking-mode');
+const { normalizeThinkingMode, resolveThinkingMode, requestWithThinkingMode, assessThinking, warnTemperatureDropped } = require('./thinking-mode');
 
 // BA-24: the raw Anthropic usage field names. Presence of any (even value 0) means the API reported a
 // usage signal → build the object; absence of all means no signal → surface null (unpriceable).
@@ -235,12 +235,7 @@ class AnthropicProvider {
 
   /** One-time warning (per reason) that this model rejected `temperature` and the request was retried without it (BA-10). */
   _warnTemperatureDropped(reason = 'unsupported') {
-    const flag = reason === 'thinking' ? '_warnedTempThinking' : '_warnedTempDropped';
-    if (this[flag]) return;
-    this[flag] = true;
-    console.warn(reason === 'thinking'
-      ? `[AnthropicProvider] '${this.model}': 'temperature' must be 1 while thinking is on — retrying without it. Further drops from this provider instance are silent.`
-      : `[AnthropicProvider] '${this.model}' rejected a non-default 'temperature' (unsupported/deprecated) — retrying without it. Further drops from this provider instance are silent.`);
+    warnTemperatureDropped({ owner: this, label: 'AnthropicProvider', model: this.model, reason });
   }
 
   /**

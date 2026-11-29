@@ -274,6 +274,12 @@ function renderForSummary(excerpt) {
   return parts.join('\n\n');
 }
 
+/** Provider label for construction-time error text only (never metering): `name`, else a non-generic class name, else 'unknown'. */
+function providerLabel(p) {
+  const c = p.constructor?.name;
+  return p.name || (c && c !== 'Object' ? c : 'unknown');
+}
+
 class Loop {
   /**
    * `policy` is async `(toolName, args, ctx) => true | string`. Recommended wiring: a closure
@@ -354,7 +360,7 @@ class Loop {
     if (this.provider && this.provider.ownsCycle && (this.assemble || this.trim)) {
       const named = [this.assemble && 'assemble', this.trim && 'trim'].filter(Boolean).join(' and ');
       throw new Error(
-        `[Loop] provider '${this.provider.name || 'unknown'}' owns its own turn cycle, so ${named} can never run `
+        `[Loop] provider '${providerLabel(this.provider)}' owns its own turn cycle, so ${named} can never run `
         + '(the provider owns the transcript, not the Loop). Remove the option, or use a provider whose cycle the Loop drives.',
       );
     }
@@ -362,9 +368,13 @@ class Loop {
     // provider no tool call ever reaches the Loop, so a `Loop({policy})` is a fence that is simply
     // not there — the run looks governed and is not. Refuse it: the gate must be wired on the
     // provider, where every tool call actually crosses.
-    if (this.provider && this.provider.ownsCycle && this.policy && !this.provider.policy) {
+    // A chain (FallbackProvider) answers via `ungatedCycleOwner`: Loop policy gates its non-native members and
+    // each native member's own policy gates it, so only a native member WITHOUT a policy leaves the fence absent.
+    const ungatedOwner = this.provider
+      && (this.provider.ungatedCycleOwner ?? (!!this.provider.ownsCycle && !this.provider.policy));
+    if (this.policy && ungatedOwner) {
       throw new Error(
-        `[Loop] provider '${this.provider.name || 'unknown'}' owns its own turn cycle, so Loop-level policy would `
+        `[Loop] provider '${providerLabel(this.provider)}' owns its own turn cycle, so Loop-level policy would `
         + 'NEVER run — no tool call reaches the Loop. Wire the gate on the provider instead '
         + '(e.g. new CLIPipeProvider({ toolProtocol: \'claude-mcp\', policy })).',
       );
@@ -373,7 +383,7 @@ class Loop {
     // provider no tool call ever reaches the Loop, so it would be accepted and silently never run.
     if (this.provider && this.provider.ownsCycle && this.checkArgs) {
       throw new Error(
-        `[Loop] provider '${this.provider.name || 'unknown'}' owns its own turn cycle, so checkArgs can never run `
+        `[Loop] provider '${providerLabel(this.provider)}' owns its own turn cycle, so checkArgs can never run `
         + '(no tool call reaches the Loop). Remove the option, or use a provider whose cycle the Loop drives.',
       );
     }

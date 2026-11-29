@@ -2,6 +2,9 @@
 // POC code, NOT shipped. BUILT TO FAIL: every number is code-computed against AG News labels; any failed check
 // exits non-zero, and two negative controls MUST fail or the POC is INVALID. The bars below are PRE-REGISTERED by
 // the commit that contains this header: do not move them after seeing a live run.
+// NOTE (2026-11-28): the shipped src/recurse-env.js REMOVED the `union` tool (CHANGELOG: no tool yields a list of {ids}, so it
+//   could only refuse). This POC still defines `union` and its "classify/union" prompt wording as it was measured; do NOT
+//   clone this env for a new replay without dropping both.
 //
 // WHAT IT PROVES (a hand-rolled "env REPL" over the REAL Loop + REAL providers; no model-written code runs):
 //   The input lives in an env Map as var `input`. The root prompt shows ONLY metadata (type, item count, total

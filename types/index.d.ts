@@ -297,6 +297,11 @@ export interface Provider {
    * while the run still looked governed. Such a provider must carry its own `policy`.
    */
   ownsCycle?: boolean;
+  /**
+   * Set by a composite provider (`FallbackProvider`): true when some cycle-owning member has no `policy` of
+   * its own. When present the Loop's policy guard reads it instead of `ownsCycle && !policy`.
+   */
+  readonly ungatedCycleOwner?: boolean;
   /** Gate chokepoint for a cycle-owning provider — same contract as `Loop({policy})`. */
   policy?: ((tool: string, args: any, ctx?: any) => any) | null;
   generate(

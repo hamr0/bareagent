@@ -21,7 +21,7 @@ async function mkGate(readScope, deny) {
   await gate.init();
   return gate;
 }
-const grepTool = (opts) => createShellTools(opts).tools.find((t) => t.name === 'shell_grep');
+const grepTool = (opts) => createShellTools({ grepTimeoutMs: 120000, ...opts }).tools.find((t) => t.name === 'shell_grep');
 
 if (process.argv.includes('--time')) {
   const repo = fs.realpathSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..'));
@@ -29,7 +29,7 @@ if (process.argv.includes('--time')) {
   let calls = 0;
   const canRead = (p, { tool }) => { calls++; return gate.allows({ type: 'read', tool, path: p }); };
   const med = (a) => a.sort((x, y) => x - y)[Math.floor(a.length / 2)];
-  const args = { pattern: 'F259_RARE_PATTERN_ZZZ', path: repo, timeout: 120000 };
+  const args = { pattern: 'F259_RARE_PATTERN_ZZZ', path: repo };
   for (const [label, opts] of [['canRead unset', {}], ['canRead=gate.allows', { canRead }]]) {
     const t = grepTool(opts); const ms = []; let r; const c0 = calls;
     for (let i = 0; i < 5; i++) { const s = performance.now(); r = await t.execute(args); ms.push(performance.now() - s); }

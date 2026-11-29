@@ -78,7 +78,6 @@ function describeInput(/** @type {string|any[]|null} */ input) {
 function makeEnv({ input, kind, node, counter, depth, ctx, opts, provider, child }) {
   const vars = new Map(); const kinds = new Map(); const memo = new Map(); const missingOf = new Map();
   const conc = Number.isInteger(opts.concurrency) && opts.concurrency > 0 ? opts.concurrency : DEFAULT_CONCURRENCY;
-  const known = new Set(Array.isArray(input) ? input.map((r) => r.id) : []);
   const canSub = counter.canSpawn(depth);
   const state = { final: /** @type {any} */ (null), wrong: /** @type {string|null} */ (null) };
   let n = 0; let last = ''; let loop = /** @type {any} */ (null); let nudged = false;
@@ -209,6 +208,9 @@ function makeEnv({ input, kind, node, counter, depth, ctx, opts, provider, child
       execute: ({ needle, count }) => {
         if (typeof needle !== 'string' || !needle.trim()) return reject('needle text is empty');
         if (!vars.has(count) || kinds.get(count) !== 'ids') return reject(`count var "${count}" is not a count/ids var`);
+        // CODE checks the needle: it must occur literally (case-sensitive substring) in the input text — never model-asserted.
+        const inp = vars.get('input'); const pieces = Array.isArray(inp) ? inp.map((/** @type {any} */ x) => x.text) : [inp];
+        if (!pieces.some((t) => typeof t === 'string' && t.includes(needle))) return reject('needle text does not occur literally in the input');
         return accept({ needle, count: idsPayload(count) }, missingOf.get(count)); } });
   } else {
     tools.push(

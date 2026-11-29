@@ -74,7 +74,7 @@ const DEFAULT_READ_MAX_BYTES = 256 * 1024;       // 256 KB
 const DEFAULT_WRITE_MAX_BYTES = 5 * 1024 * 1024; // 5 MB — a sanity ceiling on a single write (LLM-authored)
 const DEFAULT_GREP_MAX_MATCHES = 200;
 const MAX_TIMER_MS = 2_147_483_647;              // setTimeout's max delay; larger overflows to 1ms
-const DEFAULT_GREP_TIMEOUT_MS = 5_000;           // hard ceiling on a single grep — bounds ReDoS
+const DEFAULT_GREP_TIMEOUT_MS = 5_000;           // default operator ceiling on a single grep (createShellTools grepTimeoutMs) — bounds ReDoS
 const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
 const DEFAULT_EXEC_MAX_BUFFER = 1024 * 1024;     // 1 MB
 
@@ -736,11 +736,12 @@ function looksCatastrophic(pattern) {
  * @property {boolean} [recursive]
  * @property {number} [maxMatches]
  * @property {string} [flags]
- * @property {number} [timeout] - Hard wall-clock ceiling in ms (default 5000). The match runs in a
+ * @property {number} [timeout] - Hard wall-clock ceiling in ms. The operator sets the limit via
+ *   `createShellTools({ grepTimeoutMs })` (default 5000); this value can only LOWER it, never raise it
+ *   (non-finite, zero, negative or absent values use the operator limit). The match runs in a
  *   worker thread; on overrun the worker is terminated and the call rejects, so a pattern that slips
  *   past `looksCatastrophic` can no longer hang the host event loop. When `canRead` is set it bounds
- *   the WHOLE call, the canRead walk included. Values above 2^31-1 are clamped to 2^31-1 (Node's
- *   timer max); non-finite, zero, negative or absent values use the default.
+ *   the WHOLE call, the canRead walk included.
  * @property {boolean} [noFollowSymlinks] - When true, refuses a symlinked ROOT path (thrown, loud)
  *   and skips (silently, like any other read error) a file that is or becomes a symlink during the
  *   walk. Threaded into `workerData` so the worker thread's file reads honor it too.
@@ -773,7 +774,7 @@ async function askCanRead(canRead, abs, isDir, budget) {
   try {
     const remaining = budget.deadline - Date.now();
     const exhausted = () => Object.assign(
-      new Error(`shell_grep: canRead walk exceeded ${budget.budgetMs}ms time budget — slow or hung canRead. Narrow the root or raise timeout.`),
+      new Error(`shell_grep: canRead walk exceeded ${budget.budgetMs}ms time budget — slow or hung canRead. Narrow the root or simplify the regex; the time limit is set by the operator (grepTimeoutMs).`),
       { budgetExceeded: true },
     );
     if (remaining <= 0) throw exhausted();
@@ -898,8 +899,9 @@ async function _grepCore({ pattern, path: rawPath, recursive = true, maxMatches,
  * @param {GrepArgs} args
  * @param {CanRead} [canRead] - opt-in path arbiter (see `createShellTools`); when set the walk runs here
  *   on the main thread and the worker receives only the vetted file list.
+ * @param {number} [grepTimeoutMs] - operator ceiling (validated by `createShellTools`); the model's `timeout` can only lower it.
  */
-async function grepPath(args, canRead) {
+async function grepPath(args, canRead, grepTimeoutMs = DEFAULT_GREP_TIMEOUT_MS) {
   const { pattern, flags = 'i', timeout, path: rawPath, noFollowSymlinks = false } = args;
   if (looksCatastrophic(pattern)) {
     throw new Error(
@@ -945,8 +947,11 @@ async function grepPath(args, canRead) {
   /** @type {string[]|undefined} */
   let vettedFiles;
   // ONE budget for the WHOLE call (canRead walk + worker): the deadline starts before the walk.
-  // Node clamps setTimeout delays > 2^31-1 (and NaN/Infinity) to 1ms, so clamp here, at the single source.
-  const budgetMs = typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0 ? Math.min(timeout, MAX_TIMER_MS) : DEFAULT_GREP_TIMEOUT_MS;
+  // The operator bound (`createShellTools({ grepTimeoutMs })`, validated to (0, 2^31-1]) is the ceiling. The
+  // model can pass `timeout` (the schema hides it but args are spread in): it may only TIGHTEN it —
+  // effective = min(model value, operator bound) — never raise it.
+  const budgetMs = typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0
+    ? Math.min(timeout, grepTimeoutMs) : grepTimeoutMs;
   const callStart = Date.now();
   const budget = { deadline: Date.now() + budgetMs, budgetMs };
   if (canRead) {
@@ -967,7 +972,7 @@ async function grepPath(args, canRead) {
   const walkMs = Date.now() - callStart;
   const workerBudgetMs = canRead ? budget.deadline - Date.now() : budgetMs;
   if (workerBudgetMs <= 0) {
-    throw new Error(`shell_grep: canRead walk exceeded ${budgetMs}ms time budget — no time left to search. Narrow the root or raise timeout.`);
+    throw new Error(`shell_grep: canRead walk exceeded ${budgetMs}ms time budget — no time left to search. Narrow the root or simplify the regex; the time limit is set by the operator (grepTimeoutMs).`);
   }
   return new Promise((resolve, reject) => {
     const worker = new Worker(path.join(__dirname, 'grep-worker.js'), { workerData: { args: workerArgs, files: vettedFiles } });
@@ -982,7 +987,7 @@ async function grepPath(args, canRead) {
     const timer = setTimeout(() => {
       done(reject, new Error(canRead
         ? `shell_grep: exceeded ${budgetMs}ms time budget (shared with the canRead walk, which used ${walkMs}ms) — ` +
-          `a slow canRead or a catastrophic regex; raise timeout or simplify the regex.`
+          `a slow canRead or a catastrophic regex; narrow the root or simplify the regex; the time limit is set by the operator (grepTimeoutMs).`
         : `shell_grep: pattern exceeded ${budgetMs}ms time budget — likely catastrophic backtracking. ` +
           `Simplify the regex.`,
       ));
@@ -1092,7 +1097,7 @@ function execCommand({ command, cwd, timeout, maxBuffer, env }) {
  * Create the six shell tools. Configuration is mostly per-call via tool args; gating is the
  * caller's responsibility via `new Loop({ policy })`.
  *
- * @param {{noFollowSymlinks?: boolean, canRead?: CanRead, shrinkGuard?: true|{minOldBytes?: number, maxShrinkRatio?: number, guardPath?: (absPath: string) => boolean|Promise<boolean>}}} [options] - `noFollowSymlinks` (default `false`, byte-
+ * @param {{noFollowSymlinks?: boolean, canRead?: CanRead, grepTimeoutMs?: number, shrinkGuard?: true|{minOldBytes?: number, maxShrinkRatio?: number, guardPath?: (absPath: string) => boolean|Promise<boolean>}}} [options] - `noFollowSymlinks` (default `false`, byte-
  *   identical to the pre-existing behavior when omitted): when `true`, `shell_read`, `shell_write`,
  *   `shell_edit`, and `shell_grep` refuse to open a path whose FINAL path component is a symlink
  *   (file, dir, or dangling) — THROWN, `err.code:'ELOOP'`, never a silently-followed link. Scope is
@@ -1121,13 +1126,14 @@ function execCommand({ command, cwd, timeout, maxBuffer, env }) {
  *   hung `canRead` rejects with a distinct `canRead walk exceeded` error). TOCTOU: `canRead` vets paths at WALK
  *   time; a path swapped for a symlink between vetting and the worker's read is followed unless
  *   `noFollowSymlinks:true` — pair `canRead` with `noFollowSymlinks:true`.
+ *   `grepTimeoutMs` (default 5000): the OPERATOR's wall-clock ceiling on one `shell_grep` call (canRead walk included); a finite number > 0 and <= 2^31-1, else `ValidationError` (type only). The model's own `timeout` arg can only lower it, never raise it.
  *   `shrinkGuard` (BA-30, opt-in; unset => byte-identical): refuses a whole-file `shell_write` that would gut an
  *   existing file — THROWN `ToolError` (so `maxIdenticalToolErrors` applies), file untouched. `true` =
  *   `{minOldBytes:2048, maxShrinkRatio:0.5}`; an object may override either plus `guardPath(absPath)=>boolean|Promise<boolean>`
  *   (receives the `resolveToolPath`'d path — LEXICAL, not realpath'd, same as `canRead`: `guardPath` sees the lexical path, not the realpath; realpath inside the predicate (or exempt-list rather than guard-list) if aliases matter; `false` skips the guard for that file; throw/non-boolean rejects, type only;
  *   `HaltError` propagates). Bytes decide: refuse when `oldBytes >= minOldBytes && newBytes < oldBytes*maxShrinkRatio`.
  *   Skipped for `append:true`, `content:''`, a new file, and a non-regular target. Size is measured at call time (`lstat`
- *   under `noFollowSymlinks`, never through a symlink); a stat error other than ENOENT rejects. Lines are counted only on
+ *   under `noFollowSymlinks`, never through a symlink); a stat error other than ENOENT rejects. The size check and the truncating open are separate steps, so a concurrent writer that grows the file in between is truncated unguarded (a stat-then-open race; the guard is best-effort against a model's own write, not a lock). Lines are counted only on
  *   refusal (bounded 8 MiB read, `N+` when capped). `error.context` = `{shrink:true, oldBytes, newBytes, oldLines, newLines}`
  *   (numbers/boolean only, no path or content). `shrinkGuard:false` is off, same as unset. Any other `shrinkGuard` shape throws `ValidationError` at
  *   creation, naming the type only. `shell_edit` is unaffected; there is deliberately no override flag.
@@ -1142,6 +1148,10 @@ function execCommand({ command, cwd, timeout, maxBuffer, env }) {
 function createShellTools(options = {}) {
   const { noFollowSymlinks = false, canRead } = options;
   const shrinkGuard = normalizeShrinkGuard(options.shrinkGuard);
+  const grepTimeoutMs = options.grepTimeoutMs === undefined ? DEFAULT_GREP_TIMEOUT_MS : options.grepTimeoutMs;
+  if (typeof grepTimeoutMs !== 'number' || !Number.isFinite(grepTimeoutMs) || grepTimeoutMs <= 0 || grepTimeoutMs > MAX_TIMER_MS) {
+    throw new ValidationError(`createShellTools: grepTimeoutMs must be a finite number > 0 and <= ${MAX_TIMER_MS} (got ${typeName(options.grepTimeoutMs)})`);
+  }
   if (canRead !== undefined && typeof canRead !== 'function') {
     throw new ValidationError(`createShellTools: canRead must be a function (got ${canRead === null ? 'null' : typeof canRead})`);
   }
@@ -1175,7 +1185,7 @@ function createShellTools(options = {}) {
         },
         required: ['pattern', 'path'],
       },
-      execute: async (/** @type {GrepArgs} */ args) => grepPath({ ...args, noFollowSymlinks }, canRead),
+      execute: async (/** @type {GrepArgs} */ args) => grepPath({ ...args, noFollowSymlinks }, canRead, grepTimeoutMs),
     },
     {
       name: 'shell_write',

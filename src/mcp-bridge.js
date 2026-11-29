@@ -926,12 +926,15 @@ async function createAllowBridge(allow, o) {
   const tools = [];
   /** @type {import('node:child_process').ChildProcess[]} */
   const children = [];
-  /** @type {string[]} */
-  const connected = [];
-  /** @type {Array<{server: string, tool: string}>} */
-  const missing = [];
-  /** @type {Map<string, {server: string, tool: string}>} */
-  const excluded = new Map();
+  // Per-server results are filled in async completion order; EVERY output (`tools`, `servers`, `excluded`,
+  // `missing`, `errors`, and so `systemContext` + the metaTools catalog) is re-assembled below in the
+  // caller's `allow` key order so the output is deterministic across runs.
+  /** @type {Map<string, Array<{server: string, tool: string}>>} */
+  const missingBy = new Map();
+  /** @type {Map<string, ToolDef[]>} */
+  const toolsBy = new Map();
+  /** @type {Map<string, Array<[string, {server: string, tool: string}]>>} */
+  const excludedBy = new Map();
   /** @type {Set<string>} */
   const listedOk = new Set();
 
@@ -943,12 +946,9 @@ async function createAllowBridge(allow, o) {
       children.push(client.child);
       const signed = new Set(allow.get(name));
       const listed = new Set(mcpTools.map(t => t.name));
-      tools.push(...wrapTools(name, mcpTools.filter(t => signed.has(t.name)), client.rpc, o.callTimeout));
-      for (const t of mcpTools) {
-        if (!signed.has(t.name)) excluded.set(`${name}_${t.name}`, { server: name, tool: t.name });
-      }
-      for (const t of signed) if (!listed.has(t)) missing.push({ server: name, tool: t });
-      connected.push(name);
+      toolsBy.set(name, wrapTools(name, mcpTools.filter(t => signed.has(t.name)), client.rpc, o.callTimeout));
+      excludedBy.set(name, mcpTools.filter(t => !signed.has(t.name)).map(t => [`${name}_${t.name}`, { server: name, tool: t.name }]));
+      missingBy.set(name, [...signed].filter(t => !listed.has(t)).map(t => ({ server: name, tool: t })));
       listedOk.add(name);
     } catch (err) {
       errors.push({ server: name, error: err.message });
@@ -956,9 +956,22 @@ async function createAllowBridge(allow, o) {
   }));
 
   // Every signed tool of a server that was not found / failed / was rejected by confirmServer is missing.
+  /** @type {Array<{server: string, tool: string}>} */
+  const missing = [];
   for (const [server, list] of allow) {
-    if (!listedOk.has(server)) for (const tool of list) missing.push({ server, tool });
+    if (listedOk.has(server)) missing.push(...(missingBy.get(server) || []));
+    else for (const tool of list) missing.push({ server, tool });
   }
+  const keyOrder = [...allow.keys()];
+  /** @type {string[]} */
+  const connected = keyOrder.filter(n => listedOk.has(n));
+  /** @type {Map<string, {server: string, tool: string}>} */
+  const excluded = new Map();
+  for (const n of connected) {
+    tools.push(...(toolsBy.get(n) || []));
+    for (const [k, v] of excludedBy.get(n) || []) excluded.set(k, v);
+  }
+  errors.sort((x, y) => keyOrder.indexOf(x.server) - keyOrder.indexOf(y.server));
 
   if (errors.length > 0) console.warn('[MCP Bridge] Some servers failed to connect:', errors);
 

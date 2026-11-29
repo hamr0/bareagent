@@ -2,6 +2,37 @@
 
 All notable changes to bare-agent are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
+## [0.61.0] - 2026-11-29
+
+### Changed
+
+- **`shell_grep`: the time limit is the operator's; a model-supplied `timeout` can only lower it.** New `createShellTools({ grepTimeoutMs })` (default 5000; a finite number > 0 and <= 2^31-1, else `ValidationError`) is the wall-clock ceiling on one call (canRead walk included). The schema never lists `timeout`, but tool args are spread into `grepPath`, so a model could set the budget: the effective bound is now `min(model timeout, grepTimeoutMs)`. Behaviour change: a model that passed a `timeout` above 5000 used to raise the bound (up to 2^31-1) and is now capped at the operator limit; set `grepTimeoutMs` to give grep more time. Non-finite, zero and negative model values use the operator limit. The time-budget errors no longer tell the model to raise `timeout`.
+- **`recurse` `final_parts`: the needle must occur literally in the input.** Code now checks that `needle` is a case-sensitive substring of the input text (any item's `text`, or the string input). An invented needle takes the same path as a blank one: one nudge, then `{incomplete, blocker:'wrong-final'}`. Before, any non-empty needle string was accepted and returned as the answer.
+- **`createMCPBridge({ allow })`: every output comes back in the order of the caller's `allow` keys** (`tools`, `servers`, `systemContext`, the `mcp_discover` catalog, `missing`, `errors`; then signed-tool order within a server), not in the order the servers happened to answer. A multi-server run no longer gives a different order each time.
+- **`FallbackProvider` and cycle-owning members (Loop construction guards).** `FallbackProvider` now exposes `ownsCycle` (true when any member owns its cycle, e.g. CLIPipe native tools), and a new `ungatedCycleOwner` (a cycle-owning member with no `policy` of its own); both recurse into nested `FallbackProvider` chains. The Loop's construction error text now names the provider class (`FallbackProvider`) when the provider has no `name`; metering/audit `provider` stays `null` for a chain (no `name` is added). Before, `assemble`/`trim`/`checkArgs`/`policy` over such a chain all constructed, and `trim`/`assemble`/`checkArgs` were silently dead whenever the chain fell through to the native member, while a Loop `policy` gated only the non-native members. Now `assemble`/`trim`/`checkArgs` over a chain with any native member throw at construction; a Loop `policy` throws only when some cycle-owning member has no own `policy` (`Fallback([http, native-with-policy])` still constructs: the Loop policy gates the http member and the native member's own gate covers it). Chains with no native member are unchanged.
+
+### Fixed
+
+- **`refineWorker` system prompt no longer mentions `spawn_child`** anywhere, a tool v2 never offers (the model could waste rounds on unknown-tool calls). The delegate instruction, both worked examples and the depth-scrub text now teach doing the split itself, part by part, then combining.
+
+### Dependencies
+
+- **litectx devDependency `^0.26.0` -> `^0.43.1`.** Clears 8 Dependabot alerts: `@huggingface/transformers` is now a peer of litectx, so `sharp` and `adm-zip` are no longer installed (`npm audit`: 0). Dev-only; no runtime dependency change. The RT-4 real litectx-mcp test now accepts a multi-block recall result (the bridge returns the block array by design when a server sends more than one block).
+
+### Internal
+
+- One shared `warnTemperatureDropped` helper replaces four copies in the providers (message text unchanged, pinned by a new test). Dead `known` line removed from `recurse-env`. No behaviour change.
+
+### Docs
+
+- `shrinkGuard` JSDoc states the stat-then-open race (a concurrent writer that grows the file between the size check and the truncating open is truncated unguarded).
+- `docs/wiki/decisions-log.md`: BA-30 (`shrinkGuard`) entry added; BA-29 entry now records the per-call order and the `ownsCycle` construction throw.
+
+### Tests
+
+- New tests: first-failure-wins in bulk `errors`, NUL-env/E2BIG spawn throws, `kind:'text'` rejecting an ids var, RC-2 intersect in `judgeWindow`; the `canRead` dir-root sneak case no longer runs vacuously; the temperature-drop warning text is pinned; `FallbackProvider` ownsCycle/`ungatedCycleOwner` guard table (flat, nested, deep).
+- New tests pin the discovery-phase `finally` in `createMCPBridge` (an unwritable `bridgePath` must not strand the discovery child).
+
 ## [0.60.1] - 2026-11-23
 
 ### Docs

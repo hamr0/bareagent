@@ -78,6 +78,53 @@ describe('createMCPBridge({ allow }) — signed in-memory allow-list', () => {
     assert.deepEqual(b.missing, [{ server: 'mock', tool: 'nonexistent_tool' }]);
   });
 
+  // Fake MCP server whose tools/list reply is delayed by env D ms (one tool `x`), for completion-order tests.
+  function writeSlowServer() {
+    const slow = join(dir, 'slow-server.js');
+    writeFileSync(slow, `
+      let buf = ''; process.stdin.setEncoding('utf8');
+      const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+      process.stdin.on('data', (c) => { buf += c; let i;
+        while ((i = buf.indexOf('\\n')) !== -1) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
+          const go = () => send(m.method === 'initialize'
+            ? { jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'f', version: '1' } } }
+            : { jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'x', description: 'd', inputSchema: { type: 'object', properties: {} } }] } });
+          if (m.method === 'tools/list') setTimeout(go, Number(process.env.D)); else if (m.method === 'initialize') go(); } });`);
+    return slow;
+  }
+
+  it('missing and errors follow the caller allow-key order, not async completion order', async () => {
+    const slow = writeSlowServer();
+    const cfg2 = join(dir, 'order.json');
+    writeFileSync(cfg2, JSON.stringify({ mcpServers: {
+      a: { command: 'node', args: [slow], env: { D: '400' } },
+      b: { command: 'node', args: [slow], env: { D: '10' } },
+      dead: { command: 'node', args: ['-e', 'process.exit(1)'] },
+    } }));
+    const b = await make({ a: ['gone2', 'gone1'], b: ['gone'], dead: ['t'], ghost: ['g'] }, { configPaths: [cfg2] });
+    assert.deepEqual(b.missing, [
+      { server: 'a', tool: 'gone2' }, { server: 'a', tool: 'gone1' }, { server: 'b', tool: 'gone' },
+      { server: 'dead', tool: 't' }, { server: 'ghost', tool: 'g' },
+    ]);
+    assert.deepEqual(b.errors.map(e => e.server), ['dead', 'ghost']);
+  });
+
+  it('tools, servers, systemContext and the metaTools catalog follow the allow-key order, not completion order', async () => {
+    const slow = writeSlowServer();
+    const cfg = join(dir, 'order2.json');
+    writeFileSync(cfg, JSON.stringify({ mcpServers: {
+      a: { command: 'node', args: [slow], env: { D: '400' } },
+      b: { command: 'node', args: [slow], env: { D: '10' } },
+    } }));
+    const bridge = await make({ a: ['x'], b: ['x'] }, { configPaths: [cfg] });
+    assert.deepEqual(bridge.tools.map(t => t.name), ['a_x', 'b_x']);
+    assert.deepEqual(bridge.servers, ['a', 'b']);
+    assert.ok(bridge.systemContext.indexOf('a: x') < bridge.systemContext.indexOf('b: x') && bridge.systemContext.includes('server(s): a, b'), bridge.systemContext);
+    const rev = await make({ b: ['x'], a: ['x'] }, { configPaths: [cfg] });
+    assert.deepEqual(rev.tools.map(t => t.name), ['b_x', 'a_x']);
+    assert.deepEqual(rev.servers, ['b', 'a']);
+  });
+
   it('undiscovered server: errors entry + every signed tool in missing', async () => {
     const warn = console.warn; console.warn = () => {};
     let b;
