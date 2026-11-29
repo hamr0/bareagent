@@ -437,6 +437,21 @@ describe('MCP annotations, pagination, listServerTools', () => {
       await assertReaped(badPid);
     });
 
+    it('first failure wins: a server failing differently in discovery and in the main pass keeps the DISCOVERY message', { timeout: 60000 }, async () => {
+      const pid = join(dir, `fw${++n}.pid`); pidFiles.push(pid);
+      const { b } = await runCached({
+        discover: { s: { command: 'no-such-cmd-zz', args: [] } }, // discovery: spawn failure
+        cache: { s: { ...goodDef(pid), env: { ...failEnv, MOCK_PID_FILE: pid } } }, // main pass: page cap
+        extra: { refresh: true },
+      });
+      try {
+        assert.deepEqual(b.errors.map(e => e.server), ['s']);
+        assert.match(b.errors[0].error, /failed to start/);
+        assert.doesNotMatch(b.errors[0].error, /page cap/);
+      } finally { await b.close(); }
+      await assertReaped(pid);
+    });
+
     it('a later page without a tools array is the malformed error, child reaped', async () => {
       const { cfg, pidFile } = setup({ MOCK_PAGES: '3', MOCK_BAD_PAGE: '1' });
       await assert.rejects(() => listServerTools({ server: 's', configPaths: [cfg], timeout: 5000 }), /malformed tools\/list/);

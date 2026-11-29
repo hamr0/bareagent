@@ -212,6 +212,12 @@ describe('recurse v2 — typed final: AI points, code decides (K1)', () => {
     const ft = scripted(agent({ script: [['final_text', { text: 'direct' }]] }));
     assert.equal((await recurse(SIMPLE_TASK, { provider: ft.provider }, { input: corpusOf(2) })).result, 'direct');
   });
+  it('kind:"text" REFUSES final(idsVar): a classify result is never handed to a text caller as an ids object', async () => {
+    const sp = scripted(agent({ script: [['classify', { predicate: PRED, var: 'input' }], ['final', { var: 'v1' }], ['final', { var: 'v1' }]] }));
+    const out = await recurse('which items match?', { provider: sp.provider }, { input: corpusOf(6), kind: 'text' });
+    assert.equal(out.incomplete, true); assert.equal(out.blocker, 'wrong-final'); assert.equal(out.result, undefined);
+    assert.equal(out.receipts.nudges, 1, 'one nudge, then the run ends');
+  });
 });
 describe('recurse v2 — blank text var is never a final answer', () => {
   for (const blank of ['', '   \n\t ']) {

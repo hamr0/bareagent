@@ -165,7 +165,9 @@ describe('shell_grep canRead (F259)', () => {
         const r = await grepOf(opts).execute({ pattern: 'SECRET_X', path: path.join(root, 'top.txt'), files: [secret] });
         assert.equal(r.hits.length, 0);
       });
-      it(`dir root, ${mode}`, async () => {
+      // canRead set: the vetted walk REPLACES any file list, so a dir root cannot see the arg either way —
+      // that mode would stay green even under the files-from-args regression, so only the unset mode is pinned.
+      if (!opts.canRead) it(`dir root, ${mode}`, async () => {
         const r = await grepOf(opts).execute({ pattern: 'SECRET_X', path: path.join(root, 'src'), files: [secret] });
         assert.equal(r.hits.length, 0);
       });

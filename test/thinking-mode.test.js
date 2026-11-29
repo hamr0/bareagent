@@ -902,3 +902,19 @@ describe('temperature-drop warning names the real reason', () => {
     });
   });
 });
+
+describe('temperature-drop warning: exact text and provider label, once per reason, for every provider', () => {
+  for (const [Cls, label] of [[AnthropicProvider, 'AnthropicProvider'], [OpenAIProvider, 'OpenAIProvider'], [GeminiProvider, 'GeminiProvider'], [OllamaProvider, 'OllamaProvider']]) {
+    it(label, () => {
+      const p = new Cls({ apiKey: 'k', model: 'm-1' });
+      const lines = [];
+      const prev = console.warn;
+      console.warn = (...a) => lines.push(a.join(' '));
+      try { p._warnTemperatureDropped(); p._warnTemperatureDropped('unsupported'); p._warnTemperatureDropped('thinking'); p._warnTemperatureDropped('thinking'); } finally { console.warn = prev; }
+      assert.deepEqual(lines, [
+        `[${label}] 'm-1' rejected a non-default 'temperature' (unsupported/deprecated) — retrying without it. Further drops from this provider instance are silent.`,
+        `[${label}] 'm-1': 'temperature' must be 1 while thinking is on — retrying without it. Further drops from this provider instance are silent.`,
+      ]);
+    });
+  }
+});

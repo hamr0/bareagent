@@ -78,7 +78,6 @@ function describeInput(/** @type {string|any[]|null} */ input) {
 function makeEnv({ input, kind, node, counter, depth, ctx, opts, provider, child }) {
   const vars = new Map(); const kinds = new Map(); const memo = new Map(); const missingOf = new Map();
   const conc = Number.isInteger(opts.concurrency) && opts.concurrency > 0 ? opts.concurrency : DEFAULT_CONCURRENCY;
-  const known = new Set(Array.isArray(input) ? input.map((r) => r.id) : []);
   const canSub = counter.canSpawn(depth);
   const state = { final: /** @type {any} */ (null), wrong: /** @type {string|null} */ (null) };
   let n = 0; let last = ''; let loop = /** @type {any} */ (null); let nudged = false;

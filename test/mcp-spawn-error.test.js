@@ -114,11 +114,13 @@ describe('MCP spawn errors + handshake timeout context', () => {
     }
   });
 
-  describe('synchronous spawn() throw (empty command, NUL byte)', () => {
+  describe('synchronous spawn() throw (empty command, NUL byte, NUL in env, E2BIG)', () => {
     const cases = [
       ['empty command', '', [SECRET], ''],
       ['NUL in command', 'a\0b', [SECRET], 'a\\u0000b'],
       ['NUL in an arg', 'node', ['x\0y', SECRET], 'node'],
+      ['NUL in an env value', 'node', [SECRET], 'node', { K: 'a\0b' }],
+      ['E2BIG (oversized arg)', 'node', ['x'.repeat(1 << 22), SECRET], 'node'],
     ];
     const label = (e, shown) => {
       assert.ok(e instanceof ToolError, `expected ToolError, got ${e && e.constructor.name}: ${e && e.message}`);
@@ -130,12 +132,12 @@ describe('MCP spawn errors + handshake timeout context', () => {
       assert.equal(JSON.stringify(e.context).includes(SECRET), false);
       assert.equal(/[\u0000-\u001f]/.test(e.message), false, 'no raw control characters in the message');
     };
-    for (const [title, command, args, shown] of cases) {
+    for (const [title, command, args, shown, env] of cases) {
       it(`${title}: listServerTools`, async () => {
-        await assert.rejects(listServerTools({ server: 's', ...common(cfgFor(command, args)) }), (e) => { label(e, shown); return true; });
+        await assert.rejects(listServerTools({ server: 's', ...common(cfgFor(command, args, env)) }), (e) => { label(e, shown); return true; });
       });
       it(`${title}: allow mode`, async () => {
-        const b = await createMCPBridge({ ...common(cfgFor(command, args)), bridgePath: bp(), allow: { s: ['x'] } });
+        const b = await createMCPBridge({ ...common(cfgFor(command, args, env)), bridgePath: bp(), allow: { s: ['x'] } });
         try {
           assert.equal(b.errors.length, 1);
           assert.match(b.errors[0].error, /^MCP server "s" failed to start: command ".*" \([A-Z_0-9]+\)$/);
@@ -144,7 +146,7 @@ describe('MCP spawn errors + handshake timeout context', () => {
         } finally { await b.close(); }
       });
       it(`${title}: bulk mode`, async () => {
-        const b = await createMCPBridge({ ...common(cfgFor(command, args)), bridgePath: bp() });
+        const b = await createMCPBridge({ ...common(cfgFor(command, args, env)), bridgePath: bp() });
         try {
           assert.equal(b.errors.length, 1);
           assert.match(b.errors[0].error, /^MCP server "s" failed to start: command ".*" \([A-Z_0-9]+\)$/);

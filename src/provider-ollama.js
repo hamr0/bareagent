@@ -7,7 +7,7 @@ const { normalizeStopReason } = require('./provider-stop-reason');
 const { resolveTimeoutMs, applyRequestBounds, guardResponseSettles } = require('./provider-http');
 const { hasUsageSignal } = require('./provider-usage');
 const { parseToolCalls } = require('./provider-toolcalls');
-const { normalizeThinkingMode, resolveThinkingMode, requestWithThinkingMode, assessThinking } = require('./thinking-mode');
+const { normalizeThinkingMode, resolveThinkingMode, requestWithThinkingMode, assessThinking, warnTemperatureDropped } = require('./thinking-mode');
 
 // BA-24: raw Ollama usage fields. Any present (even 0) ⇒ a usage signal; none ⇒ null (unpriceable).
 const OLLAMA_USAGE_KEYS = ['prompt_eval_count', 'eval_count'];
@@ -144,12 +144,7 @@ class OllamaProvider {
 
   /** One-time warning (per reason) that this model rejected `temperature` and the request was retried without it (BA-10). */
   _warnTemperatureDropped(reason = 'unsupported') {
-    const flag = reason === 'thinking' ? '_warnedTempThinking' : '_warnedTempDropped';
-    if (this[flag]) return;
-    this[flag] = true;
-    console.warn(reason === 'thinking'
-      ? `[OllamaProvider] '${this.model}': 'temperature' must be 1 while thinking is on — retrying without it. Further drops from this provider instance are silent.`
-      : `[OllamaProvider] '${this.model}' rejected a non-default 'temperature' (unsupported/deprecated) — retrying without it. Further drops from this provider instance are silent.`);
+    warnTemperatureDropped({ owner: this, label: 'OllamaProvider', model: this.model, reason });
   }
 
   /**

@@ -145,7 +145,10 @@ describe('RT-4: mount through the REAL litectx-mcp', { skip: LITECTX_MCP_AVAILAB
       const raw = await recall.execute({ query: 'rate limiter' });
       // structural check: the real server returns a parseable result grouped by kind (empty on a fresh
       // db, but the SHAPE proves a genuine protocol round-trip — not just a truthy value).
-      const parsed = JSON.parse(typeof raw === 'string' ? raw : raw.content[0].text);
+      // result shape: a string, a block array (litectx 0.43+ appends a note block; JSON is block 0), or {content}
+      const blocks = typeof raw === 'string' ? null : (Array.isArray(raw) ? raw : raw.content);
+      const text = blocks ? blocks.find((b) => b && b.type === 'text').text : raw;
+      const parsed = JSON.parse(text);
       assert.ok(parsed && typeof parsed === 'object', 'recall returned a structured result');
       assert.ok(['code', 'doc', 'fact', 'episode'].some((k) => k in parsed) || Array.isArray(parsed),
         'real litectx recall is grouped by kind (code/doc/fact/episode)');

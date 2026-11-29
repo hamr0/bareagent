@@ -346,6 +346,23 @@ function warnThinkingStatus({ owner, label, model, mode, status, reason }) {
 }
 
 /**
+ * Warn ONCE per provider instance (per reason) that a non-default `temperature` was stripped and the call retried.
+ * @param {object} p
+ * @param {any} p.owner - provider instance (holds the warn-once flags)
+ * @param {string} p.label
+ * @param {string} p.model
+ * @param {string} [p.reason] - 'thinking' ("must be 1 while thinking is on"), else unsupported/deprecated
+ */
+function warnTemperatureDropped({ owner, label, model, reason = 'unsupported' }) {
+  const flag = reason === 'thinking' ? '_warnedTempThinking' : '_warnedTempDropped';
+  if (owner[flag]) return;
+  owner[flag] = true;
+  console.warn(reason === 'thinking'
+    ? `[${label}] '${model}': 'temperature' must be 1 while thinking is on — retrying without it. Further drops from this provider instance are silent.`
+    : `[${label}] '${model}' rejected a non-default 'temperature' (unsupported/deprecated) — retrying without it. Further drops from this provider instance are silent.`);
+}
+
+/**
  * The outcome of a thinkingMode call: `{thinkingStatus, thinkingApplied}` ready to spread onto a
  * GenerateResult. `unsupported` ⇒ the call ran without our field. Otherwise 'on' ⇒ 'applied' (an
  * adaptive model may legitimately choose not to think, so 'on' is never flagged); 'off' ⇒ 'applied'
@@ -436,6 +453,7 @@ module.exports = {
   assessThinking,
   appliedOf,
   warnThinkingStatus,
+  warnTemperatureDropped,
   deepseekDisabledBody,
   readThinkingSignal,
   isDeepSeek,

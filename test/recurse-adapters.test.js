@@ -131,6 +131,14 @@ describe('recurse-adapters — helper units (mutation points)', () => {
     assert.match(await tool.execute({ predicate: '' }), /requires a non-empty predicate/, 'an empty predicate is rejected, not scanned');
   });
 
+  it('buildScanTool RC-2: an id the judge was NOT shown (hallucinated) is intersected away, never counted', async () => {
+    const sp = scriptedProvider(scanJudge({ hallucinate: true })); // every window also answers the never-shown id r999
+    const tool = buildScanTool(corpusOf(6), { provider: sp.provider, window: 3, passes: 1 });
+    const r = await tool.execute({ predicate: 'records containing MATCH' });
+    assert.match(r, /^count=3 /, 'r999 must not inflate the CODE count');
+    assert.doesNotMatch(r, /r999/);
+  });
+
   it('buildScanTool surfaces a dead window as an explicit FLOOR (RC-9 at the tool boundary), never a clean hole', async () => {
     const sp = scriptedProvider(scanJudge({ deadWindowAt: 0 })); // the first window faults
     const tool = buildScanTool(corpusOf(8), { provider: sp.provider, window: 4, passes: 1 });
