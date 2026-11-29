@@ -582,3 +582,30 @@ describe('createMCPBridge', () => {
     }
   });
 });
+
+describe('createMCPBridge — discovery children are reaped when the config write throws', () => {
+  it('unwritable bridgePath: createMCPBridge rejects and the discovery child is dead', async () => {
+    const { mkdtempSync, rmSync } = require('node:fs');
+    const { tmpdir } = require('node:os');
+    const dir = mkdtempSync(join(tmpdir(), 'mcp-reap-'));
+    const pidFile = join(dir, 'pid');
+    const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    let pid = 0;
+    try {
+      const cfg = mockConfig(dir, { s: { command: 'node', args: [MOCK_SERVER], env: { MOCK_PID_FILE: pidFile } } });
+      const bridgePath = join(dir, 'no-such-dir', 'bridge.json'); // parent missing => writeBridgeConfig throws
+      const warn = console.warn; console.warn = () => {};
+      try {
+        await assert.rejects(() => createMCPBridge({ bridgePath, configPaths: [cfg], timeout: 5000 }));
+      } finally { console.warn = warn; }
+      pid = Number(readFileSync(pidFile, 'utf8'));
+      assert.ok(pid > 0, 'the mock server started');
+      const deadline = Date.now() + 3000;
+      while (alive(pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+      assert.equal(alive(pid), false, 'discovery child must be reaped, not stranded');
+    } finally {
+      if (pid && alive(pid)) process.kill(pid, 'SIGKILL');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

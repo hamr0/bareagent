@@ -2,6 +2,29 @@
 
 All notable changes to bare-agent are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **`shell_grep`: a model-supplied `timeout` can only tighten the bound.** The schema never lists `timeout`, but tool args are spread into `grepPath`, so a model could set the budget. The effective bound is now `min(model value, 5000 ms default)`; a value above 5000 is capped at 5000 (before, it raised the bound, up to 2^31-1). Non-finite, zero and negative values still fall back to the default.
+- **`recurse` `final_parts`: the needle must occur literally in the input.** Code now checks that `needle` is a case-sensitive substring of the input text (any item's `text`, or the string input). An invented needle takes the same path as a blank one: one nudge, then `{incomplete, blocker:'wrong-final'}`. Before, any non-empty needle string was accepted and returned as the answer.
+- **`createMCPBridge({ allow })`: `missing` and `errors` come back in the order of the caller's `allow` keys** (then signed-tool order within a server), not in the order the servers happened to answer. A multi-server run no longer gives a different order each time.
+
+### Fixed
+
+- **`FallbackProvider` now exposes `ownsCycle`** (true when any member owns its cycle, e.g. CLIPipe native tools), so the Loop's construction-time guards (`assemble`/`trim`, `policy`, `checkArgs`) fire through a fallback chain instead of leaving those options silently dead.
+- **`refineWorker` system prompt no longer mentions `spawn_child`** anywhere, a tool v2 never offers (the model could waste rounds on unknown-tool calls). The delegate instruction, both worked examples and the depth-scrub text now teach doing the split itself, part by part, then combining.
+- **Side effect of the `FallbackProvider` change:** `Loop({ policy })` over a `FallbackProvider` that contains a cycle-owning member now throws at construction (it used to construct, with the policy never running). Wire the gate on the member provider instead.
+
+### Docs
+
+- `shrinkGuard` JSDoc states the stat-then-open race (a concurrent writer that grows the file between the size check and the truncating open is truncated unguarded).
+- `docs/wiki/decisions-log.md`: BA-30 (`shrinkGuard`) entry added; BA-29 entry now records the per-call order and the `ownsCycle` construction throw.
+
+### Tests
+
+- New tests pin the discovery-phase `finally` in `createMCPBridge` (an unwritable `bridgePath` must not strand the discovery child).
+
 ## [0.60.1] - 2026-11-23
 
 ### Docs

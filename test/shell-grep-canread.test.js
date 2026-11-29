@@ -247,4 +247,23 @@ describe('shell_grep canRead (F259)', () => {
       }
     }
   });
+  describe('model-supplied timeout may only tighten the bound', () => {
+    let slowDir;
+    before(() => {
+      slowDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'canread-cap-'));
+      fs.writeFileSync(path.join(slowDir, 'f.txt'), 'MARKER_X\n');
+    });
+    after(() => fs.rmSync(slowDir, { recursive: true, force: true }));
+    it('timeout:600000 with a hung canRead still rejects near the 5000ms default', { timeout: 20000 }, async () => {
+      const t0 = Date.now();
+      const outcome = await Promise.race([
+        grepOf({ canRead: () => new Promise(() => {}) })
+          .execute({ pattern: 'MARKER_X', path: slowDir, timeout: 600_000 })
+          .then(() => 'resolved', (e) => (/time budget/.test(e.message) ? 'rejected' : 'other: ' + e.message)),
+        new Promise((r) => setTimeout(() => r('still-running'), 9000)),
+      ]);
+      assert.equal(outcome, 'rejected');
+      assert.ok(Date.now() - t0 < 8000, `took ${Date.now() - t0}ms`);
+    });
+  });
 });

@@ -48,6 +48,14 @@ describe('refineWorker — direct API', () => {
     assert.deepEqual(out.receipts.refineLeaf.temperatures, [0.2, 0.7]);
   });
 
+  it('system prompt never mentions spawn_child, a tool the worker is never offered', async () => {
+    let sys = ''; let toolNames = [];
+    const sp = scriptedProvider((messages, tools) => { sys = (messages.find((m) => m.role === 'system') || {}).content || ''; toolNames = (tools || []).map((t) => t.name); return { text: 'FIXED' }; });
+    await refineWorker(TASK, { provider: sp.provider }, { refineLeaf: { sensor: PASS_ON_FIXED } });
+    assert.ok(!toolNames.includes('spawn_child'), 'spawn_child is not offered');
+    assert.ok(!/spawn_child/.test(sys), 'no spawn_child mention anywhere in the prompt');
+  });
+
   it('non-recovery: bounded by maxIterations, passed:false reported (never a faked pass)', async () => {
     const sp = scriptedProvider(recovering({ recover: false }));
     const out = await refineWorker(TASK, { provider: sp.provider }, { refineLeaf: { sensor: PASS_ON_FIXED, maxIterations: 2 } });

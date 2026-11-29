@@ -40,6 +40,16 @@ class FallbackProvider {
   }
 
   /**
+   * True when ANY member owns its own turn cycle (e.g. CLIPipe native tool mode), so the Loop's
+   * construction-time guards (assemble/trim, policy, checkArgs) fire through the chain instead of
+   * leaving those options silently dead — the chain may fall through to that member at any call.
+   * @type {boolean}
+   */
+  get ownsCycle() {
+    return this.providers.some((p) => !!p.ownsCycle);
+  }
+
+  /**
    * Generate using first available provider.
    * @param {Message[]} messages
    * @param {ToolDef[]} [tools=[]]

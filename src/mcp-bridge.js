@@ -928,8 +928,10 @@ async function createAllowBridge(allow, o) {
   const children = [];
   /** @type {string[]} */
   const connected = [];
-  /** @type {Array<{server: string, tool: string}>} */
-  const missing = [];
+  // Per-server results are filled in async completion order; `missing`/`errors` are re-assembled below in
+  // the caller's `allow` key order so the output is deterministic across runs.
+  /** @type {Map<string, Array<{server: string, tool: string}>>} */
+  const missingBy = new Map();
   /** @type {Map<string, {server: string, tool: string}>} */
   const excluded = new Map();
   /** @type {Set<string>} */
@@ -947,7 +949,7 @@ async function createAllowBridge(allow, o) {
       for (const t of mcpTools) {
         if (!signed.has(t.name)) excluded.set(`${name}_${t.name}`, { server: name, tool: t.name });
       }
-      for (const t of signed) if (!listed.has(t)) missing.push({ server: name, tool: t });
+      missingBy.set(name, [...signed].filter(t => !listed.has(t)).map(t => ({ server: name, tool: t })));
       connected.push(name);
       listedOk.add(name);
     } catch (err) {
@@ -956,9 +958,14 @@ async function createAllowBridge(allow, o) {
   }));
 
   // Every signed tool of a server that was not found / failed / was rejected by confirmServer is missing.
+  /** @type {Array<{server: string, tool: string}>} */
+  const missing = [];
   for (const [server, list] of allow) {
-    if (!listedOk.has(server)) for (const tool of list) missing.push({ server, tool });
+    if (listedOk.has(server)) missing.push(...(missingBy.get(server) || []));
+    else for (const tool of list) missing.push({ server, tool });
   }
+  const keyOrder = [...allow.keys()];
+  errors.sort((x, y) => keyOrder.indexOf(x.server) - keyOrder.indexOf(y.server));
 
   if (errors.length > 0) console.warn('[MCP Bridge] Some servers failed to connect:', errors);
 

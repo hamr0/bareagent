@@ -3,6 +3,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { FallbackProvider } = require('../src/provider-fallback');
+const { Loop } = require('../src/loop');
 
 const ok = (text = 'ok') => ({ generate: async () => ({ text, toolCalls: [], usage: {} }) });
 const fail = (msg = 'down') => ({ generate: async () => { throw new Error(msg); } });
@@ -66,5 +67,19 @@ describe('FallbackProvider', () => {
     assert.equal(seen.length, 2);
     assert.deepEqual(seen[0], opts);
     assert.deepEqual(seen[1], opts, 'the 2nd (mixed-vendor) provider receives the first provider\'s per-call thinking');
+  });
+  describe('ownsCycle passes through from any member', () => {
+    const own = { ...ok(), ownsCycle: true };
+    it('is true when any member owns its cycle, falsy otherwise', () => {
+      assert.equal(new FallbackProvider([ok(), own]).ownsCycle, true);
+      assert.ok(!new FallbackProvider([ok(), ok()]).ownsCycle);
+    });
+    it('the Loop construction-time guards fire through a FallbackProvider', () => {
+      const fb = () => new FallbackProvider([own]);
+      assert.throws(() => new Loop({ provider: fb(), checkArgs: true }), /owns its own turn cycle/);
+      assert.throws(() => new Loop({ provider: fb(), trim: () => {} }), /owns its own turn cycle/);
+      assert.throws(() => new Loop({ provider: fb(), policy: () => ({ allow: true }) }), /owns its own turn cycle/);
+      assert.doesNotThrow(() => new Loop({ provider: new FallbackProvider([ok()]), checkArgs: true }));
+    });
   });
 });

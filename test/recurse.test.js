@@ -205,6 +205,15 @@ describe('recurse v2 — typed final: AI points, code decides (K1)', () => {
     assert.equal(out.receipts.nudges, 1, 'v1 is an items var, not a count var');
     assert.equal(out.result.needle, 'plain item 3'); assert.equal(out.result.count.count, 3);
   });
+  it('final_parts refuses a needle that does not occur literally in the input: one nudge, then wrong-final', async () => {
+    const bad = scripted(agent({ script: [['classify', { predicate: PRED, var: 'input' }], ['final_parts', { needle: 'INVENTED-NEEDLE', count: 'v1' }], ['final_parts', { needle: 'INVENTED-NEEDLE', count: 'v1' }]] }));
+    const out = await recurse('needle and count', { provider: bad.provider }, { input: corpusOf(6), kind: 'composite' });
+    assert.equal(out.incomplete, true); assert.equal(out.blocker, 'wrong-final'); assert.equal(out.result, undefined);
+    assert.equal(out.receipts.nudges, 1);
+    const ok = scripted(agent({ script: [['classify', { predicate: PRED, var: 'input' }], ['final_parts', { needle: 'INVENTED-NEEDLE', count: 'v1' }], ['final_parts', { needle: 'plain item 3', count: 'v1' }]] }));
+    const out2 = await recurse('needle and count', { provider: ok.provider }, { input: corpusOf(6), kind: 'composite' });
+    assert.equal(out2.receipts.nudges, 1); assert.equal(out2.result.needle, 'plain item 3');
+  });
   it('kind:"text": final_text and final(textVar) both work; join is a code reduction into a text var', async () => {
     const sp = scripted(agent({ script: [['chunk', { var: 'input', size: 2 }], ['map', { prompt: 'summarise', listVar: 'v1' }], ['join', { listVar: 'v2' }], ['final', { var: 'v3' }]], leaf: (m) => ({ text: `ANS<${shownCount(m)}>` }) }));
     const out = await recurse('summarise per chunk', { provider: sp.provider }, { input: corpusOf(4) });

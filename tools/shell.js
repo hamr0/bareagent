@@ -736,7 +736,8 @@ function looksCatastrophic(pattern) {
  * @property {boolean} [recursive]
  * @property {number} [maxMatches]
  * @property {string} [flags]
- * @property {number} [timeout] - Hard wall-clock ceiling in ms (default 5000). The match runs in a
+ * @property {number} [timeout] - Hard wall-clock ceiling in ms (default 5000; a caller-supplied value can
+ *   only LOWER it — anything above 5000 is capped at 5000). The match runs in a
  *   worker thread; on overrun the worker is terminated and the call rejects, so a pattern that slips
  *   past `looksCatastrophic` can no longer hang the host event loop. When `canRead` is set it bounds
  *   the WHOLE call, the canRead walk included. Values above 2^31-1 are clamped to 2^31-1 (Node's
@@ -946,7 +947,10 @@ async function grepPath(args, canRead) {
   let vettedFiles;
   // ONE budget for the WHOLE call (canRead walk + worker): the deadline starts before the walk.
   // Node clamps setTimeout delays > 2^31-1 (and NaN/Infinity) to 1ms, so clamp here, at the single source.
-  const budgetMs = typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0 ? Math.min(timeout, MAX_TIMER_MS) : DEFAULT_GREP_TIMEOUT_MS;
+  // The model can pass `timeout` (the schema hides it but args are spread in): it may only TIGHTEN the
+  // bound — effective = min(model value, operator default) — never raise it past DEFAULT_GREP_TIMEOUT_MS.
+  const budgetMs = typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0
+    ? Math.min(timeout, MAX_TIMER_MS, DEFAULT_GREP_TIMEOUT_MS) : DEFAULT_GREP_TIMEOUT_MS;
   const callStart = Date.now();
   const budget = { deadline: Date.now() + budgetMs, budgetMs };
   if (canRead) {
@@ -1127,7 +1131,7 @@ function execCommand({ command, cwd, timeout, maxBuffer, env }) {
  *   (receives the `resolveToolPath`'d path — LEXICAL, not realpath'd, same as `canRead`: `guardPath` sees the lexical path, not the realpath; realpath inside the predicate (or exempt-list rather than guard-list) if aliases matter; `false` skips the guard for that file; throw/non-boolean rejects, type only;
  *   `HaltError` propagates). Bytes decide: refuse when `oldBytes >= minOldBytes && newBytes < oldBytes*maxShrinkRatio`.
  *   Skipped for `append:true`, `content:''`, a new file, and a non-regular target. Size is measured at call time (`lstat`
- *   under `noFollowSymlinks`, never through a symlink); a stat error other than ENOENT rejects. Lines are counted only on
+ *   under `noFollowSymlinks`, never through a symlink); a stat error other than ENOENT rejects. The size check and the truncating open are separate steps, so a concurrent writer that grows the file in between is truncated unguarded (a stat-then-open race; the guard is best-effort against a model's own write, not a lock). Lines are counted only on
  *   refusal (bounded 8 MiB read, `N+` when capped). `error.context` = `{shrink:true, oldBytes, newBytes, oldLines, newLines}`
  *   (numbers/boolean only, no path or content). `shrinkGuard:false` is off, same as unset. Any other `shrinkGuard` shape throws `ValidationError` at
  *   creation, naming the type only. `shell_edit` is unaffected; there is deliberately no override flag.

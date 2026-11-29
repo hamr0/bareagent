@@ -110,7 +110,7 @@ const bridge = await createMCPBridge({
   configPaths: ['/etc/myapp/mcp.json'],
   allow: { filesystem: ['read_file', 'list_directory'] },   // raw MCP tool names
 });
-// bridge.tools / bridge.metaTools expose ONLY signed ∩ listed; bridge.missing = signed tools the server did not list
+// bridge.tools / bridge.metaTools expose ONLY signed ∩ listed; bridge.missing = signed tools the server did not list (missing/errors follow your allow key order)
 ```
 
 In this mode the bridge never reads or writes `.mcp-bridge.json` (no cache, no TTL; `bridgePath`, `refresh` and `servers` are ignored), takes server definitions only from `discoverServers(configPaths)`, spawns only servers named in `allow` (still vetted by `confirmServer`), and connects once. Unsigned tools are absent from `tools`, the `metaTools` catalog and `systemContext`; `denied` is always `[]`; nothing is printed to stdout. Signed tools the server does not list — or whose server was not found, failed, or was rejected — are returned in `missing: [{server, tool}]`, never thrown. `mcp_invoke` on a name the server lists but `allow` excludes throws a `ToolError` with `context: { denied: true, server, tool }`. A malformed `allow` (including an empty tool list for a server) throws `ValidationError`.
