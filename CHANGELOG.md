@@ -2,7 +2,7 @@
 
 All notable changes to bare-agent are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.61.0] - 2026-11-29
 
 ### Changed
 
@@ -15,6 +15,14 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 
 - **`refineWorker` system prompt no longer mentions `spawn_child`** anywhere, a tool v2 never offers (the model could waste rounds on unknown-tool calls). The delegate instruction, both worked examples and the depth-scrub text now teach doing the split itself, part by part, then combining.
 
+### Dependencies
+
+- **litectx devDependency `^0.26.0` -> `^0.43.1`.** Clears 8 Dependabot alerts: `@huggingface/transformers` is now a peer of litectx, so `sharp` and `adm-zip` are no longer installed (`npm audit`: 0). Dev-only; no runtime dependency change. The RT-4 real litectx-mcp test now accepts a multi-block recall result (the bridge returns the block array by design when a server sends more than one block).
+
+### Internal
+
+- One shared `warnTemperatureDropped` helper replaces four copies in the providers (message text unchanged, pinned by a new test). Dead `known` line removed from `recurse-env`. No behaviour change.
+
 ### Docs
 
 - `shrinkGuard` JSDoc states the stat-then-open race (a concurrent writer that grows the file between the size check and the truncating open is truncated unguarded).
@@ -22,6 +30,7 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 
 ### Tests
 
+- New tests: first-failure-wins in bulk `errors`, NUL-env/E2BIG spawn throws, `kind:'text'` rejecting an ids var, RC-2 intersect in `judgeWindow`; the `canRead` dir-root sneak case no longer runs vacuously; the temperature-drop warning text is pinned; `FallbackProvider` ownsCycle/`ungatedCycleOwner` guard table (flat, nested, deep).
 - New tests pin the discovery-phase `finally` in `createMCPBridge` (an unwritable `bridgePath` must not strand the discovery child).
 
 ## [0.60.1] - 2026-11-23
