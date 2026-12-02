@@ -505,7 +505,8 @@ describe('createShellTools', () => {
         },
       };
       const { tools } = createShellTools();
-      const gate = new Gate({ fs: { writeScope: [scope] }, humanChannel: async () => ({ decision: 'deny' }) });
+      // identity = action.type ('write'): this test's translator sets no `tool`. bareguard >=0.40 needs tools.allowlist.
+      const gate = new Gate({ tools: { allowlist: ['write'] }, fs: { writeScope: [scope] }, humanChannel: async () => ({ decision: 'deny' }) });
       await gate.init?.();
       const { policy, onToolResult } = wireGate(gate, {
         actionTranslator: (name, args, ctx) =>
@@ -649,7 +650,8 @@ describe('createShellTools', () => {
         },
       };
       const { tools } = createShellTools();
-      const gate = new Gate({ fs: { writeScope: [scope] }, humanChannel: async () => ({ decision: 'deny' }) });
+      // identity = action.type ('edit'): this test's translator sets no `tool`. bareguard >=0.40 needs tools.allowlist.
+      const gate = new Gate({ tools: { allowlist: ['edit'] }, fs: { writeScope: [scope] }, humanChannel: async () => ({ decision: 'deny' }) });
       await gate.init?.();
       const { policy, onToolResult } = wireGate(gate, {
         actionTranslator: (name, args, ctx) =>
@@ -799,6 +801,7 @@ describe('createShellTools', () => {
       const { tools } = createShellTools();
       const gate = new Gate({
         audit: { path: auditPath },
+        tools: { allowlist: ['shell_read'] }, // bareguard >=0.40: an unset allowlist asks (= deny without a humanChannel)
         fs: { readScope: [TMP] }, // bareguard >=0.19: file actions deny by default without a scope
         humanChannel: async () => false,
       });

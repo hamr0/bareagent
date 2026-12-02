@@ -324,6 +324,11 @@ function dropPartialUtf8Tail(/** @type {Buffer} */ buf) {
   return buf;
 }
 
+/** The whole buffer as windows-1252 text (latin1, then the 0x80-0x9F block mapped through the table). */
+function decode1252(/** @type {Buffer} */ buf) {
+  return buf.toString('latin1').replace(/[\x80-\x9f]/g, (c) => WIN1252_HIGH[c.charCodeAt(0) - 0x80]);
+}
+
 /**
  * Decode file bytes. `'utf8'` is exactly `buf.toString('utf8')`. `'utf8-else-1252'`: valid UTF-8 (BOM kept) wins,
  * else the WHOLE buffer is windows-1252. `truncated` = the buffer was cut at a byte cap: `peek` (up to 3 bytes past
@@ -342,14 +347,13 @@ function decodeBytes(buf, mode, truncated = false, peek = Buffer.alloc(0)) {
     let utf8 = true;
     try { new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat([buf, peek]), { stream: true }); } catch { utf8 = false; }
     if (utf8) return { text: dropPartialUtf8Tail(buf).toString('utf8'), enc: 'utf8' };
-    return { text: buf.toString('latin1').replace(/[\x80-\x9f]/g, (c) => WIN1252_HIGH[c.charCodeAt(0) - 0x80]), enc: '1252' };
+    return { text: decode1252(buf), enc: '1252' };
   }
-  const head = buf;
   try {
-    UTF8_STRICT.decode(head);
-    return { text: head.toString('utf8'), enc: 'utf8' };
+    UTF8_STRICT.decode(buf);
+    return { text: buf.toString('utf8'), enc: 'utf8' };
   } catch {
-    return { text: buf.toString('latin1').replace(/[\x80-\x9f]/g, (c) => WIN1252_HIGH[c.charCodeAt(0) - 0x80]), enc: '1252' };
+    return { text: decode1252(buf), enc: '1252' };
   }
 }
 
@@ -893,6 +897,8 @@ async function askCanRead(canRead, abs, isDir, budget) {
   } catch (/** @type {any} */ err) {
     if (err instanceof HaltError) throw err;
     if (err && err.budgetExceeded) throw err;
+    // wireGate(gate).canRead's own "area unset" ToolError: its message is fixed text + config keys, safe to pass through.
+    if (err instanceof ToolError && err.context && err.context.bareguardUnset === true) throw err;
     throw new Error(`shell_grep: canRead threw for ${abs} (${err && err.name ? err.name : typeof err})`);
   } finally {
     clearTimeout(timer);
@@ -1224,10 +1230,10 @@ function execCommand({ command, cwd, timeout, maxBuffer, env }) {
  *   never listed) and file (`false` skips it silently) found under a directory root. Closes the
  *   root-grep bypass of a gate's `fs.deny`: the Loop policy gates only the ROOT path, so a deny on
  *   `<root>/.secret` is invisible to a grep of `<root>`. The root itself is NOT passed (already
- *   policy-gated). Wire bareguard as `(p, {tool}) => gate.allows({type:'read', tool, path:p})`. When
+ *   policy-gated). Wire bareguard as `wireGate(gate).canRead` (loud when an area like `tools.allowlist` is unset, bareguard releases with `gate.explain`), or by hand as `(p, {tool}) => gate.allows({type:'read', tool, path:p})`. When
  *   set, the walk runs on the main thread (the gate can't cross into the Worker) and the worker
  *   receives only the allowed list. Fail-closed LOUD: a throw or non-boolean return rejects the grep
- *   (type only in the message); `HaltError` propagates as-is. A non-function `canRead` throws
+ *   (type only in the message) EXCEPT a `ToolError` with `context.bareguardUnset === true` (from `wireGate().canRead`), which passes through unchanged; `HaltError` propagates as-is. A non-function `canRead` throws
  *   `ValidationError` at creation. `shell_read` on a directory lists one dir's names and is gated on
  *   its own path — unaffected. The grep `timeout` bounds the WHOLE call, the canRead walk included (a slow or
  *   hung `canRead` rejects with a distinct `canRead walk exceeded` error). TOCTOU: `canRead` vets paths at WALK

@@ -492,9 +492,9 @@
       "category": "governance",
       "when": "you have a bareguard Gate and want to wire it into a Loop as the policy + metering chokepoint in one line",
       "import": "import { wireGate } from 'bare-agent'",
-      "signature": "wireGate(gate: Gate, options?: object) => {policy: Function, onLlmResult: Function, onToolResult: Function, filterTools: Function, wrapTool: Function, wrapTools: Function}",
+      "signature": "wireGate(gate: Gate, options?: object) => {policy: Function, onLlmResult: Function, onToolResult: Function, filterTools: Function, canRead: (absPath: string, info?: {isDir?: boolean, tool?: string}) => Promise<boolean>, wrapTool: Function, wrapTools: Function}",
       "fails": "never throws; a gate halt surfaces as a HaltError the Loop catches and exits cleanly, and a deny is an advisory string fed back to the model.",
-      "example": "const { Gate } = require('bareguard');\nconst { Loop } = require('bare-agent');\nconst { wireGate } = require('bare-agent/bareguard');\n\nconst gate = new Gate({\n  budget: { maxCostUsd: 0.50 },\n  limits: { maxTurns: 20 },\n  audit:  { path: './audit.jsonl' },\n});\nawait gate.init();\n\nconst { policy, onLlmResult, onToolResult, filterTools } = wireGate(gate);\nconst loop = new Loop({ provider, policy, onLlmResult, onToolResult });\nconst tools = await filterTools(myTools);\nawait loop.run(messages, tools);"
+      "example": "const { Gate } = require('bareguard');\nconst { Loop } = require('bare-agent');\nconst { wireGate } = require('bare-agent/bareguard');\n\nconst gate = new Gate({\n  budget: { maxCostUsd: 0.50 },\n  limits: { maxTurns: 20 },\n  tools:  { allowlist: ['shell_read', 'shell_grep'] }, // bareguard >=0.40: unset = ask/deny, filterTools hides every tool\n  audit:  { path: './audit.jsonl' },\n});\nawait gate.init();\n\nconst { policy, onLlmResult, onToolResult, filterTools } = wireGate(gate);\nconst loop = new Loop({ provider, policy, onLlmResult, onToolResult });\nconst tools = await filterTools(myTools);\nawait loop.run(messages, tools);"
     }
   ]
 }

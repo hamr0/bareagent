@@ -5,6 +5,16 @@ const assert = require('node:assert/strict');
 const { Loop } = require('../src/loop');
 const { ProviderError, HaltError } = require('../src/errors');
 
+// BA-21's once-per-process warning state is module-level in src/loop.js; load a private copy of the
+// module so a test starts with an empty Set (no production reset hook needed).
+function freshLoopClass() {
+  const path = require.resolve('../src/loop');
+  delete require.cache[path];
+  const { Loop: Fresh } = require('../src/loop');
+  delete require.cache[path];
+  return Fresh;
+}
+
 // Mock provider that returns scripted responses
 function mockProvider(responses) {
   let callIndex = 0;
@@ -568,7 +578,8 @@ describe('Loop', () => {
       assert.equal(result.metrics.estimatedRounds, 1);
     });
 
-    it('BA-21 pass-but-warn: a guesstimated round warns ONCE per instance; caller rates silence it', async () => {
+    it('BA-21 pass-but-warn: a guesstimated round warns ONCE per process per source; caller rates silence it', async () => {
+      const FreshLoop = freshLoopClass();
       const provider = { model: 'claude-sonnet-5', async generate() { return { text: 'hi', toolCalls: [], usage: { inputTokens: 10, outputTokens: 5 } }; } };
       const origWarn = console.warn;
       const warns = [];
@@ -576,15 +587,28 @@ describe('Loop', () => {
       try {
         // Recognized-tier guesstimate (sonnet) → still warns (non-authoritative), exactly once even
         // across two rounds/runs on the same Loop, and the message names the ACTUAL source ('tier').
-        const loop = new Loop({ provider });
+        const loop = new FreshLoop({ provider });
         await loop.run([{ role: 'user', content: 'a' }]);
         await loop.run([{ role: 'user', content: 'b' }]);
-        assert.equal(warns.filter((w) => /GUESSTIMATE/.test(w)).length, 1, 'warns once per instance, not per round/run');
+        assert.equal(warns.filter((w) => /GUESSTIMATE/.test(w)).length, 1, 'warns once, not per round/run');
         assert.match(warns[0], /rateSource:'tier'/);
+
+        // A SECOND Loop instance in the same process does not warn again (multis builds one per chat turn).
+        warns.length = 0;
+        await new FreshLoop({ provider }).run([{ role: 'user', content: 'd' }]);
+        assert.equal(warns.filter((w) => /GUESSTIMATE/.test(w)).length, 0, 'second instance: no repeat warning');
+
+        // A different source ('default') still warns once, once only, across instances.
+        const unknown = { model: 'some-unknown-model-9', async generate() { return { text: 'hi', toolCalls: [], usage: { inputTokens: 10, outputTokens: 5 } }; } };
+        await new FreshLoop({ provider: unknown }).run([{ role: 'user', content: 'e' }]);
+        await new FreshLoop({ provider: unknown }).run([{ role: 'user', content: 'f' }]);
+        const dw = warns.filter((w) => /GUESSTIMATE/.test(w));
+        assert.equal(dw.length, 1, "'default' warns once across two instances");
+        assert.match(dw[0], /rateSource:'default'/);
 
         // Caller-supplied rates → rateSource:'caller' → no warning.
         warns.length = 0;
-        await new Loop({ provider, rates: { in: 0.003, out: 0.015 } }).run([{ role: 'user', content: 'c' }]);
+        await new FreshLoop({ provider, rates: { in: 0.003, out: 0.015 } }).run([{ role: 'user', content: 'c' }]);
         assert.equal(warns.filter((w) => /GUESSTIMATE/.test(w)).length, 0, 'authoritative rates do not warn');
       } finally {
         console.warn = origWarn;
@@ -602,12 +626,13 @@ describe('Loop', () => {
       }).run([{ role: 'user', content: 'a' }]);
       assert.equal(tierEv[0].rateSource, 'tier', 'recognized tier → tier, not default');
 
+      const FreshLoop = freshLoopClass();
       const ceilEv = [];
       const origWarn = console.warn;
       const warns = [];
       console.warn = (m) => warns.push(String(m));
       try {
-        await new Loop({
+        await new FreshLoop({
           provider: { model: 'some-unknown-model-9', async generate() { return { text: 'hi', toolCalls: [], usage: { inputTokens: 10, outputTokens: 5 } }; } },
           onLlmResult: (e) => ceilEv.push(e),
         }).run([{ role: 'user', content: 'a' }]);
@@ -623,13 +648,14 @@ describe('Loop', () => {
     it('BA-21 warn strips control chars and clamps a hostile provider model id (log hygiene)', async () => {
       // A loose/hostile provider could echo ANSI escapes or a giant string into `.model`; the warn
       // must not pass those through to stderr verbatim.
+      const FreshLoop = freshLoopClass();
       const evil = `\x1b[31mred\x07\n${'x'.repeat(200)}`;
       const provider = { model: evil, async generate() { return { text: 'hi', toolCalls: [], usage: { inputTokens: 10, outputTokens: 5 } }; } };
       const origWarn = console.warn;
       const warns = [];
       console.warn = (m) => warns.push(String(m));
       try {
-        await new Loop({ provider }).run([{ role: 'user', content: 'a' }]);
+        await new FreshLoop({ provider }).run([{ role: 'user', content: 'a' }]);
       } finally {
         console.warn = origWarn;
       }

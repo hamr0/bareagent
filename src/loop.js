@@ -280,6 +280,10 @@ function providerLabel(p) {
   return p.name || (c && c !== 'Object' ? c : 'unknown');
 }
 
+// BA-21: rate sources ('tier'|'default') whose guesstimate warning already fired in this process.
+/** @type {Set<string>} */
+const warnedGuesstimateSources = new Set();
+
 class Loop {
   /**
    * `policy` is async `(toolName, args, ctx) => true | string`. Recommended wiring: a closure
@@ -431,16 +435,17 @@ class Loop {
   }
 
   // BA-21 pass-but-warn: the FIRST round priced off a built-in guesstimate (rateSource:'tier' or
-  // 'default' — no provider cost, no caller `rates`) emits ONE loud warning per Loop instance. Loud
-  // because a silent guess is exactly the honesty gap BA-21 closes; once-per-instance because per-round
-  // would be noise. Fires for a recognized-tier price too (it is still non-authoritative), and the
+  // 'default' — no provider cost, no caller `rates`) emits ONE loud warning per PROCESS per source
+  // (module-level `warnedGuesstimateSources`; an adopter building a Loop per chat turn gets one warning,
+  // not one per message). Loud because a silent guess is exactly the honesty gap BA-21 closes; once
+  // because per-round or per-instance would be noise. Fires for a recognized-tier price too (it is still non-authoritative), and the
   // message names the ACTUAL source so a 'tier' round isn't mislabelled 'default'. Silenced entirely by
   // passing `new Loop({ rates })`. `console.warn` mirrors the temperature-degrade precedent; the
   // structured signal for programmatic consumers is `rateSource` on every payload.
   /** @param {string|null} model @param {string} rateSource - 'tier' | 'default' */
   _warnGuesstimateOnce(model, rateSource) {
-    if (this._warnedGuesstimate) return;
-    this._warnedGuesstimate = true;
+    if (warnedGuesstimateSources.has(rateSource)) return;
+    warnedGuesstimateSources.add(rateSource);
     // `model` is provider-reported (`result.model || provider.model`) — strip control chars/ANSI and
     // clamp before it reaches stderr, so a loose/hostile provider can't inject terminal escapes or a
     // giant string into this diagnostic. Log-hygiene only; no secret ever rides in a model id.

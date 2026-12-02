@@ -2,6 +2,28 @@
 
 All notable changes to bare-agent are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
+## [0.63.0] - 2026-12-02
+
+### Added
+
+- **`wireGate(gate).canRead(absPath, {isDir, tool})`** — a ready-made `createShellTools({ canRead })` arbiter (probes `{type:'read', tool, path}`). Allowed -> `true`; when the gate has `explain()` (bareguard 0.42.0+ ships `gate.explain`) and the ask is an UNSET-area ask (`tools.allowlist` / `bash.allow` / `net.allowDomains` not configured), it THROWS a `ToolError` (`context:{bareguardUnset:true, unset:[ruleNames]}`, message names only the missing config keys, never the path) instead of silently pruning everything; any other not-allowed -> `false` (prune, as before). Without `gate.explain` it is `gate.allows(...)`, identical to the hand-written wiring. New `Gate` typedef field `explain?` and `GateExplanation` typedef.
+
+### Changed
+
+- **The BA-21 guesstimate-pricing warning now fires once per PROCESS per rate source (`'tier'`, `'default'`), not once per Loop instance** (requested by multis, which builds one Loop per chat turn and got a warning per message). Warning text, `rateSource` on every metering payload, `metrics`, `costUsd` and the `rates` silencer are unchanged; other once-per-instance warnings (e.g. truncation) are untouched.
+- **`wireGate().filterTools` warns ONCE per wireGate instance when a tool is hidden because a config area is unset** (e.g. "tools.allowlist is not set, so 12 tools are hidden; set tools.allowlist (or ["*"] to open all)"), using `gate.explain()` in place of `gate.allows()` (same identity probe, same returned list). Warn, not throw: filterTools only discovers, the real call is still gated. Without `gate.explain` (older bareguard) the `allows()` path runs unchanged, no warning.
+- **`shell_grep` passes a `ToolError` with `context.bareguardUnset === true` thrown by `canRead` through UNCHANGED** (fixed text + config keys, safe). Every other `canRead` throw keeps the type-only rejection; `HaltError` still propagates.
+
+- **bareguard devDependency `>=0.19.2 <1.0.0` -> `>=0.42.0 <1.0.0` (dev-only; 0.42.0 ships `gate.explain`, so the real-Gate explain tests run instead of skipping; the peerDependency stays `>=0.19.0 <1.0.0`, the adapter works on both).** bareguard 0.40 closed its defaults: an unset `tools.allowlist`, `bash.allow` or `net.allowDomains` now asks (`tools.allowlist.unset` etc.), which with no humanChannel is a deny, and `gate.allows()` is false for it. No `src/` behaviour change.
+
+### Docs
+
+- Adopter trap documented: with bareguard >=0.40 a Gate with `fs` scopes but no `tools.allowlist` makes `wireGate().filterTools` hide every tool and a `gate.allows`-wired `shell_grep` `canRead` find no files (silent empty grep). Set `tools.allowlist` (a sole `["*"]` opens it on purpose). `examples/with-bareguard.mjs`, `bareagent.context.md`, `CLAUDE.md` and the `wireGate` JSDoc example now set it.
+
+### Tests
+
+- 16 real-Gate tests gained a `tools.allowlist` (same assertions); two new TRAP tests pin the closed-default effect on `filterTools` and on a canRead-wired `shell_grep`, and the allowlisted control arm.
+
 ## [0.62.0] - 2026-11-29
 
 ### Added
@@ -19,6 +41,7 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 
 ### Fixed
 
+- **The MCP bridge's unvetted-spawn stderr warning now escapes control characters in the server command** (same escaping as the spawn-failure label), so a command containing a newline can no longer forge a second log line.
 - **`refineWorker` system prompt no longer mentions `spawn_child`** anywhere, a tool v2 never offers (the model could waste rounds on unknown-tool calls). The delegate instruction, both worked examples and the depth-scrub text now teach doing the split itself, part by part, then combining.
 
 ### Dependencies

@@ -57,6 +57,9 @@ describe('shell_grep canRead (F259)', () => {
 
   it('works with a REAL bareguard gate.allows + fs.deny', async () => {
     const gate = new Gate({
+      // bareguard >=0.40: an unset tools.allowlist makes gate.allows() false for EVERY tool, so canRead
+      // would prune the whole tree (see the "unset tools.allowlist" test below). canRead probes tool 'shell_grep'.
+      tools: { allowlist: ['shell_grep'] },
       fs: {
         readScope: [root],
         writeScope: [],
@@ -73,6 +76,24 @@ describe('shell_grep canRead (F259)', () => {
     assert.deepEqual(rel(r), ['src/a.js', 'src/deep/b.js', 'top.txt']);
     // negative control: without canRead the same gate-protected tree leaks
     assert.equal((await run({})).hits.length, 7);
+  });
+
+  // THE 0.40 TRAP (bareguard closed defaults): an unset tools.allowlist ASKS, gate.allows() is false
+  // for it, so a canRead wired to gate.allows prunes EVERYTHING and the grep silently finds nothing.
+  it('TRAP (bareguard >=0.40): gate.allows canRead with fs.readScope but NO tools.allowlist finds nothing; with tools.allowlist it works', async () => {
+    const mk = async (extra) => {
+      const g = new Gate({
+        ...extra,
+        fs: { readScope: [root], writeScope: [] },
+        humanChannel: async () => ({ decision: 'deny' }),
+      });
+      await g.init();
+      return (p, { tool }) => g.allows({ type: 'read', tool, path: p });
+    };
+    const closed = await run({ canRead: await mk({}) });
+    assert.deepEqual(rel(closed), [], 'unset tools.allowlist silently empties the grep');
+    const opened = await run({ canRead: await mk({ tools: { allowlist: ['shell_grep'] } }) });
+    assert.equal(opened.hits.length, 7);
   });
 
   it('prunes: no call ever has a path inside a denied dir', async () => {

@@ -103,6 +103,23 @@ describe('MCP spawn errors + handshake timeout context', () => {
     });
   }
 
+  it('unvetted-spawn warning escapes control chars in the command (no forged log line)', async () => {
+    const cmd = 'x\n[MCP Bridge] FORGED line';
+    const warns = [];
+    const prev = console.warn;
+    console.warn = (m) => warns.push(String(m));
+    try {
+      await listServerTools({ server: 's', configPaths: [cfgFor(cmd)], timeout: 3000 }).catch(() => {});
+    } finally {
+      console.warn = prev;
+    }
+    assert.equal(warns.length, 1);
+    const lines = warns[0].split('\n');
+    assert.equal(lines.length, 3, 'header + ONE server line + footer');
+    assert.ok(lines[1].includes('s \u2192 x\\u000a[MCP Bridge] FORGED line'), lines[1]);
+    assert.equal(warns[0].includes(SECRET), false);
+  });
+
   it('spawn error wins over EPIPE/stdin/close messages (every repetition)', async () => {
     // The write to a never-started child's stdin fails with EPIPE; the rejection must still be the spawn error.
     for (let i = 0; i < 5; i++) {

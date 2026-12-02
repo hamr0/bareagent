@@ -1,6 +1,6 @@
 'use strict';
 
-const { HaltError } = require('./errors');
+const { HaltError, ToolError } = require('./errors');
 const { resolveToolPath } = require('../tools/shell');
 
 /** @typedef {import('../types').Ctx} Ctx */
@@ -13,7 +13,21 @@ const { resolveToolPath } = require('../tools/shell');
  * @typedef {object} Gate
  * @property {(action: any) => (GateDecision | Promise<GateDecision>)} check
  * @property {(action: any, outcome?: any) => any} record
- * @property {(toolName: string) => (boolean | Promise<boolean>)} [allows]
+ * @property {(actionOrName: any) => (boolean | Promise<boolean>)} [allows]
+ * @property {(actionOrName: any) => (GateExplanation | Promise<GateExplanation>)} [explain] - bareguard
+ *   releases with `gate.explain` only; pure (no audit/budget/humanChannel), `allowed` always equals `allows()`.
+ */
+
+/**
+ * `gate.explain()` result. `unset` is present ONLY on an unset-area ask: frozen rule names
+ * `'tools.allowlist.unset' | 'bash.allow.unset' | 'net.allowDomains.unset'`.
+ * @typedef {object} GateExplanation
+ * @property {boolean} allowed
+ * @property {string} [outcome]
+ * @property {string} [rule]
+ * @property {string} [severity]
+ * @property {string[]} [unset]
+ * @property {any} [also]
  */
 
 /**
@@ -75,6 +89,23 @@ function pickErrorContext(error) {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+// The frozen unset-area rule names bareguard's `gate.explain().unset` may carry; the config key is the
+// rule name minus '.unset'. ALLOW-LIST: anything else in a (foreign) `unset` array is ignored, so only
+// these fixed strings can ever reach a warning or an error message.
+const UNSET_RULES = ['tools.allowlist.unset', 'bash.allow.unset', 'net.allowDomains.unset'];
+
+/**
+ * @param {any} decision - a `gate.explain()` result
+ * @returns {string[]} known unset rule names carried by the decision (empty when none)
+ */
+function unsetRules(decision) {
+  const u = decision && decision.unset;
+  return Array.isArray(u) ? UNSET_RULES.filter((r) => u.includes(r)) : [];
+}
+
+/** @param {string} rule */
+const unsetKey = (rule) => rule.slice(0, -'.unset'.length);
+
 // Module-scope so a process that spawns many child agents (each with its own
 // wireGate call) only prints the wrapTool deprecation warning once.
 let warnedWrap = false;
@@ -105,6 +136,17 @@ let warnedWrap = false;
  *                       are not in the tool list). Gate those via bareguard's
  *                       `tools.denyArgPatterns: { mcp_invoke: [/"name":"…"/] }`
  *                       — see src/mcp-bridge.js (Gov shape).
+ *                       When `gate.explain` exists (bareguard releases with it), filterTools uses it
+ *                       instead of `allows` (same identity probe) and, if any hidden tool was hidden
+ *                       because a config area is UNSET (`tools.allowlist`/`bash.allow`/`net.allowDomains`),
+ *                       emits ONE `console.warn` per wireGate instance naming each missing key and the
+ *                       count of tools hidden for it. Never throws for that; return value unchanged.
+ *   - `canRead`       — async (absPath, {isDir, tool}) => boolean, ready-made for
+ *                       `createShellTools({ canRead })`. Probes `{type:'read', tool, path}`. Allowed →
+ *                       true; with `gate.explain`, an unset-area ask THROWS a `ToolError`
+ *                       (`context:{bareguardUnset:true, unset:[ruleNames]}`, message names the missing
+ *                       key(s) only — never the path); any other not-allowed → false (prune). Without
+ *                       `gate.explain` it is `gate.allows(...)`. HaltError propagates.
  *   - `wrapTool` / `wrapTools` — DEPRECATED. Pre-BA1 shim that wraps execute() to
  *                       call gate.record post-hoc. Loses _ctx and never sees LLM cost.
  *                       Prefer `onToolResult` (and `onLlmResult` for budget correctness).
@@ -136,7 +178,7 @@ let warnedWrap = false;
  *   allow-listed `errorContext` copied from `error.context` (`timeout`/`denied` booleans, `server`/`tool`
  *   strings capped at 200 chars, finite `timeoutMs`; wrong-typed values dropped) — so an MCP timeout is
  *   distinguishable in the audit row. `stderr` and every other context field are NEVER forwarded.
- * @returns {{policy: Function, onLlmResult: Function, onToolResult: Function, filterTools: Function, wrapTool: Function, wrapTools: Function}}
+ * @returns {{policy: Function, onLlmResult: Function, onToolResult: Function, filterTools: Function, canRead: (absPath: string, info?: {isDir?: boolean, tool?: string}) => Promise<boolean>, wrapTool: Function, wrapTools: Function}}
  * @when you have a bareguard Gate and want to wire it into a Loop as the policy + metering chokepoint in one line
  * @fails never throws; a gate halt surfaces as a HaltError the Loop catches and exits cleanly, and a deny is an advisory string fed back to the model.
  *
@@ -148,6 +190,7 @@ let warnedWrap = false;
  *   const gate = new Gate({
  *     budget: { maxCostUsd: 0.50 },
  *     limits: { maxTurns: 20 },
+ *     tools:  { allowlist: ['shell_read', 'shell_grep'] }, // bareguard >=0.40: unset = ask/deny, filterTools hides every tool
  *     audit:  { path: './audit.jsonl' },
  *   });
  *   await gate.init();
@@ -169,6 +212,8 @@ function wireGate(gate, options = {}) {
   }
   const formatDeny = options.formatDeny || defaultFormatDeny;
   const translate = options.actionTranslator || defaultActionTranslator;
+  // ONE unset-area warning per wireGate instance (never per filterTools call).
+  let warnedUnset = false;
 
   /**
    * @param {string} toolName
@@ -261,12 +306,12 @@ function wireGate(gate, options = {}) {
     if (!Array.isArray(tools)) {
       throw new Error('[wireGate.filterTools] expects an array of tools');
     }
-    if (typeof gate.allows !== 'function') {
+    const hasExplain = typeof gate.explain === 'function';
+    if (!hasExplain && typeof gate.allows !== 'function') {
       throw new Error('[wireGate.filterTools] gate must have .allows (bareguard >= 0.2)');
     }
     // Bind to the Gate so `this` stays correct (bareguard's allows reads
     // this._initialized) — extracting the method unbound would crash.
-    const allows = gate.allows.bind(gate);
     // DELIBERATELY NOT `translate(t.name, undefined, undefined)`. No real `args` exist
     // yet at discovery time, so a path/cmd-bearing actionTranslator (e.g. the default,
     // which maps shell_read/write/edit to `fs` primitive shapes) would probe with
@@ -293,8 +338,58 @@ function wireGate(gate, options = {}) {
     // Parallel: gate.allows is config-driven and pure, so concurrent calls are
     // safe. Matters for large MCP catalogs (50+ tools) where sequential awaits
     // were noticeable overhead on every startup.
-    const verdicts = await Promise.all(tools.map(t => allows({ type: t.name, tool: t.name })));
-    return tools.filter((_, i) => verdicts[i]);
+    if (!hasExplain) {
+      const allows = /** @type {Function} */ (gate.allows).bind(gate);
+      const verdicts = await Promise.all(tools.map(t => allows({ type: t.name, tool: t.name })));
+      return tools.filter((_, i) => verdicts[i]);
+    }
+    // gate.explain (pure, same identity probe; `allowed` always equals allows()) additionally tells WHY a
+    // tool is hidden: an UNSET area (closed defaults, bareguard >=0.40) vs a real deny. Same result list.
+    const explain = /** @type {Function} */ (gate.explain).bind(gate);
+    const decisions = await Promise.all(tools.map(t => explain({ type: t.name, tool: t.name })));
+    if (!warnedUnset) {
+      /** @type {Map<string, number>} */
+      const hiddenBy = new Map();
+      decisions.forEach((d) => {
+        if (d && d.allowed) return;
+        for (const r of unsetRules(d)) hiddenBy.set(unsetKey(r), (hiddenBy.get(unsetKey(r)) || 0) + 1);
+      });
+      if (hiddenBy.size > 0) {
+        warnedUnset = true;
+        const parts = [...hiddenBy].map(([k, n]) =>
+          `${k} is not set, so ${n} tool${n === 1 ? ' is' : 's are'} hidden; set ${k} (or ["*"] to open all)`);
+        console.warn(`[bare-agent] bareguard: ${parts.join('; ')}`);
+      }
+    }
+    return tools.filter((_, i) => decisions[i] && decisions[i].allowed);
+  };
+
+  /**
+   * Ready-made `createShellTools({ canRead })` arbiter over the gate. See the wireGate doc.
+   * @param {string} absPath
+   * @param {{isDir?: boolean, tool?: string}} [info]
+   * @returns {Promise<boolean>}
+   */
+  const canRead = async (absPath, info) => {
+    const action = { type: 'read', tool: info && info.tool, path: absPath };
+    if (typeof gate.explain !== 'function') {
+      if (typeof gate.allows !== 'function') {
+        throw new Error('[wireGate.canRead] gate must have .allows or .explain');
+      }
+      return gate.allows(action);
+    }
+    const d = await gate.explain(action);
+    if (d && d.allowed) return true;
+    const rules = unsetRules(d);
+    if (rules.length > 0) {
+      const keys = rules.map(unsetKey);
+      throw new ToolError(
+        `bareguard: ${keys.join(', ')} ${keys.length === 1 ? 'is' : 'are'} not set, so every read is refused; ` +
+        `set ${keys.join(', ')} (or ["*"] to open all)`,
+        { context: { bareguardUnset: true, unset: rules } },
+      );
+    }
+    return false;
   };
 
   /**
@@ -347,7 +442,7 @@ function wireGate(gate, options = {}) {
     return tools.map(wrapTool);
   }
 
-  return { policy, onLlmResult, onToolResult, filterTools, wrapTool, wrapTools };
+  return { policy, onLlmResult, onToolResult, filterTools, canRead, wrapTool, wrapTools };
 }
 
 /**
