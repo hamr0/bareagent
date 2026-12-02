@@ -457,11 +457,6 @@ class Loop {
     );
   }
 
-  // Test-only: clears the process-level guesstimate-warning state. Internal, not public API.
-  static _resetPricingWarnings() {
-    warnedGuesstimateSources.clear();
-  }
-
   // Swallow-proof stream emit: a throwing listener must not corrupt Loop state.
   /** @param {{type: string, data?: any, ts?: string}} event */
   _safeEmit(event) {

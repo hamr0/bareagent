@@ -10,7 +10,7 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 
 ### Changed
 
-- **The BA-21 guesstimate-pricing warning now fires once per PROCESS per rate source (`'tier'`, `'default'`), not once per Loop instance** (requested by multis, which builds one Loop per chat turn and got a warning per message). Warning text, `rateSource` on every metering payload, `metrics`, `costUsd` and the `rates` silencer are unchanged; other once-per-instance warnings (e.g. truncation) are untouched. Test-only reset: `Loop._resetPricingWarnings()` (internal, undocumented).
+- **The BA-21 guesstimate-pricing warning now fires once per PROCESS per rate source (`'tier'`, `'default'`), not once per Loop instance** (requested by multis, which builds one Loop per chat turn and got a warning per message). Warning text, `rateSource` on every metering payload, `metrics`, `costUsd` and the `rates` silencer are unchanged; other once-per-instance warnings (e.g. truncation) are untouched.
 - **`wireGate().filterTools` warns ONCE per wireGate instance when a tool is hidden because a config area is unset** (e.g. "tools.allowlist is not set, so 12 tools are hidden; set tools.allowlist (or ["*"] to open all)"), using `gate.explain()` in place of `gate.allows()` (same identity probe, same returned list). Warn, not throw: filterTools only discovers, the real call is still gated. Without `gate.explain` (older bareguard) the `allows()` path runs unchanged, no warning.
 - **`shell_grep` passes a `ToolError` with `context.bareguardUnset === true` thrown by `canRead` through UNCHANGED** (fixed text + config keys, safe). Every other `canRead` throw keeps the type-only rejection; `HaltError` still propagates.
 
