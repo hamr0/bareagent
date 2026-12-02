@@ -568,7 +568,8 @@ describe('Loop', () => {
       assert.equal(result.metrics.estimatedRounds, 1);
     });
 
-    it('BA-21 pass-but-warn: a guesstimated round warns ONCE per instance; caller rates silence it', async () => {
+    it('BA-21 pass-but-warn: a guesstimated round warns ONCE per process per source; caller rates silence it', async () => {
+      Loop._resetPricingWarnings();
       const provider = { model: 'claude-sonnet-5', async generate() { return { text: 'hi', toolCalls: [], usage: { inputTokens: 10, outputTokens: 5 } }; } };
       const origWarn = console.warn;
       const warns = [];
@@ -579,8 +580,21 @@ describe('Loop', () => {
         const loop = new Loop({ provider });
         await loop.run([{ role: 'user', content: 'a' }]);
         await loop.run([{ role: 'user', content: 'b' }]);
-        assert.equal(warns.filter((w) => /GUESSTIMATE/.test(w)).length, 1, 'warns once per instance, not per round/run');
+        assert.equal(warns.filter((w) => /GUESSTIMATE/.test(w)).length, 1, 'warns once, not per round/run');
         assert.match(warns[0], /rateSource:'tier'/);
+
+        // A SECOND Loop instance in the same process does not warn again (multis builds one per chat turn).
+        warns.length = 0;
+        await new Loop({ provider }).run([{ role: 'user', content: 'd' }]);
+        assert.equal(warns.filter((w) => /GUESSTIMATE/.test(w)).length, 0, 'second instance: no repeat warning');
+
+        // A different source ('default') still warns once, once only, across instances.
+        const unknown = { model: 'some-unknown-model-9', async generate() { return { text: 'hi', toolCalls: [], usage: { inputTokens: 10, outputTokens: 5 } }; } };
+        await new Loop({ provider: unknown }).run([{ role: 'user', content: 'e' }]);
+        await new Loop({ provider: unknown }).run([{ role: 'user', content: 'f' }]);
+        const dw = warns.filter((w) => /GUESSTIMATE/.test(w));
+        assert.equal(dw.length, 1, "'default' warns once across two instances");
+        assert.match(dw[0], /rateSource:'default'/);
 
         // Caller-supplied rates → rateSource:'caller' → no warning.
         warns.length = 0;
@@ -602,6 +616,7 @@ describe('Loop', () => {
       }).run([{ role: 'user', content: 'a' }]);
       assert.equal(tierEv[0].rateSource, 'tier', 'recognized tier → tier, not default');
 
+      Loop._resetPricingWarnings();
       const ceilEv = [];
       const origWarn = console.warn;
       const warns = [];
@@ -623,6 +638,7 @@ describe('Loop', () => {
     it('BA-21 warn strips control chars and clamps a hostile provider model id (log hygiene)', async () => {
       // A loose/hostile provider could echo ANSI escapes or a giant string into `.model`; the warn
       // must not pass those through to stderr verbatim.
+      Loop._resetPricingWarnings();
       const evil = `\x1b[31mred\x07\n${'x'.repeat(200)}`;
       const provider = { model: evil, async generate() { return { text: 'hi', toolCalls: [], usage: { inputTokens: 10, outputTokens: 5 } }; } };
       const origWarn = console.warn;
