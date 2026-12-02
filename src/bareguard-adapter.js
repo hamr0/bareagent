@@ -148,6 +148,7 @@ let warnedWrap = false;
  *   const gate = new Gate({
  *     budget: { maxCostUsd: 0.50 },
  *     limits: { maxTurns: 20 },
+ *     tools:  { allowlist: ['shell_read', 'shell_grep'] }, // bareguard >=0.40: unset = ask/deny, filterTools hides every tool
  *     audit:  { path: './audit.jsonl' },
  *   });
  *   await gate.init();

@@ -33,6 +33,10 @@ const { createShellTools } = require('bare-agent/tools');
 //    shell_edit call, not leave the primitive dead like on older bareguard.
 //    Scope roots are realpath'd: bareguard >=0.19.2 throws at `new Gate` on a root that is or
 //    contains a symlink (macOS /tmp and os.tmpdir() are symlinks), so list real paths.
+//    tools.allowlist is set too: on bareguard >=0.40 an UNSET tools.allowlist (like bash.allow and
+//    net.allowDomains) asks, which with no humanChannel answer allowing it is a deny — and
+//    gate.allows() is then false, so `filterTools` would hide every tool. Name the tools you offer
+//    (or a sole ["*"] to open the area on purpose). This example makes no network call, so net is unset.
 //    readScope is deliberately WIDER than writeScope here — read is fine anywhere under the tmp root,
 //    but writes are narrowed to one demo subdir, to show the two scopes are independent (a
 //    folder listed only in readScope is NOT writable, and vice versa). The demo dir is created
@@ -44,6 +48,7 @@ fs.mkdirSync(writeDir, { recursive: true });
 const gate = new Gate({
   budget: { maxCostUsd: 0.10 },           // hard USD cap
   limits: { maxTurns: 20 },                // safety net on think/act cycles
+  tools:  { allowlist: ['shell_read', 'shell_grep', 'shell_write', 'shell_edit', 'shell_run'] },  // bareguard >=0.40: required, unset = ask/deny
   fs:     { readScope: [TMP], writeScope: [writeDir] },  // read: anywhere under the tmp root; write: one narrower demo dir
   bash:   { allow: ['ls', 'cat', 'echo', 'pwd'] },  // argv[0] allowlist for shell_run
   audit:  { path: './bareagent-audit.jsonl' },

@@ -2,6 +2,20 @@
 
 All notable changes to bare-agent are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **bareguard devDependency `>=0.19.2 <1.0.0` -> `>=0.41.0 <1.0.0` (dev-only; the peerDependency stays `>=0.19.0 <1.0.0`, the adapter works on both).** bareguard 0.40 closed its defaults: an unset `tools.allowlist`, `bash.allow` or `net.allowDomains` now asks (`tools.allowlist.unset` etc.), which with no humanChannel is a deny, and `gate.allows()` is false for it. No `src/` behaviour change.
+
+### Docs
+
+- Adopter trap documented: with bareguard >=0.40 a Gate with `fs` scopes but no `tools.allowlist` makes `wireGate().filterTools` hide every tool and a `gate.allows`-wired `shell_grep` `canRead` find no files (silent empty grep). Set `tools.allowlist` (a sole `["*"]` opens it on purpose). `examples/with-bareguard.mjs`, `bareagent.context.md`, `CLAUDE.md` and the `wireGate` JSDoc example now set it.
+
+### Tests
+
+- 16 real-Gate tests gained a `tools.allowlist` (same assertions); two new TRAP tests pin the closed-default effect on `filterTools` and on a canRead-wired `shell_grep`, and the allowlisted control arm.
+
 ## [0.62.0] - 2026-11-29
 
 ### Added

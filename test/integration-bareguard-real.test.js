@@ -173,6 +173,7 @@ describe('Real bareguard 0.2 Gate + Loop end-to-end', () => {
     const auditPath = tmpAudit();
     const gate = new Gate({
       limits: { maxToolRounds: 2 },          // halt after 2 tool calls
+      tools: { allowlist: ['dummy'] },       // bareguard >=0.40: unset allowlist asks (=deny, no humanChannel)
       audit: { path: auditPath },
     });
     await gate.init();
@@ -219,6 +220,7 @@ describe('Real bareguard 0.2 Gate + Loop end-to-end', () => {
     const auditPath = tmpAudit();
     const gate = new Gate({
       bash: { allow: ['ls'] },
+      tools: { allowlist: ['bash'] },        // this test's translator emits {type:'bash'} (identity = 'bash')
       audit: { path: auditPath },
     });
     await gate.init();
@@ -245,7 +247,7 @@ describe('Real bareguard 0.2 Gate + Loop end-to-end', () => {
     const { Gate } = await loadBareguard();
     const auditPath = tmpAudit();
     const gate = new Gate({
-      tools: { denylist: ['shell_run'] },
+      tools: { allowlist: ['get_weather', 'shell_run', 'http_get'], denylist: ['shell_run'] },
       audit: { path: auditPath },
     });
     await gate.init();
@@ -271,7 +273,7 @@ describe('Real bareguard 0.2 Gate + Loop end-to-end', () => {
 describe('Default actionTranslator maps shell tools to fs/bash primitives (bareguard >=0.19, "C2" fix)', () => {
   it('shell_read denies outside readScope, allows inside', async () => {
     const { Gate } = await loadBareguard();
-    const gate = new Gate({ fs: { readScope: [TMP] }, humanChannel: async () => ({ decision: 'deny' }) });
+    const gate = new Gate({ tools: { allowlist: ['shell_read'] }, fs: { readScope: [TMP] }, humanChannel: async () => ({ decision: 'deny' }) });
     await gate.init();
     const { policy } = wireGate(gate);
 
@@ -282,7 +284,7 @@ describe('Default actionTranslator maps shell tools to fs/bash primitives (bareg
 
   it('shell_write/shell_edit deny outside writeScope, allow inside', async () => {
     const { Gate } = await loadBareguard();
-    const gate = new Gate({ fs: { writeScope: [TMP] }, humanChannel: async () => ({ decision: 'deny' }) });
+    const gate = new Gate({ tools: { allowlist: ['shell_write', 'shell_edit'] }, fs: { writeScope: [TMP] }, humanChannel: async () => ({ decision: 'deny' }) });
     await gate.init();
     const { policy } = wireGate(gate);
 
@@ -302,7 +304,7 @@ describe('Default actionTranslator maps shell tools to fs/bash primitives (bareg
     process.env.HOME = home;
     try {
       assert.equal(fs.realpathSync(os.homedir()), home);
-      const gate = new Gate({ fs: { readScope: [fs.realpathSync(os.homedir())] }, humanChannel: async () => ({ decision: 'deny' }) });
+      const gate = new Gate({ tools: { allowlist: ['shell_read'] }, fs: { readScope: [fs.realpathSync(os.homedir())] }, humanChannel: async () => ({ decision: 'deny' }) });
       await gate.init();
       const { policy } = wireGate(gate);
 
@@ -407,7 +409,7 @@ describe('Default actionTranslator maps shell tools to fs/bash primitives (bareg
 
   it('a non-shell tool keeps the pre-0.19 tool-named shape (type === tool === name)', async () => {
     const { Gate } = await loadBareguard();
-    const gate = new Gate({ humanChannel: async () => ({ decision: 'deny' }) });
+    const gate = new Gate({ tools: { allowlist: ['get_weather'] }, humanChannel: async () => ({ decision: 'deny' }) });
     await gate.init();
     const { policy } = wireGate(gate);
     assert.equal(await policy('get_weather', { city: 'Berlin' }, null), true);
@@ -416,6 +418,7 @@ describe('Default actionTranslator maps shell tools to fs/bash primitives (bareg
   it('filterTools probes IDENTITY ONLY (never a path-less fs shape): a properly-scoped shell tool stays visible', async () => {
     const { Gate } = await loadBareguard();
     const gate = new Gate({
+      tools: { allowlist: ['shell_read', 'shell_write'] },
       fs: { readScope: [TMP], writeScope: [TMP] },
       humanChannel: async () => ({ decision: 'deny' }),
     });
@@ -449,7 +452,7 @@ describe('Default actionTranslator maps shell tools to fs/bash primitives (bareg
   it('filterTools + a tool-name denylist: the denylisted shell tool is hidden', async () => {
     const { Gate } = await loadBareguard();
     const gate = new Gate({
-      tools: { denylist: ['shell_write'] },
+      tools: { allowlist: ['shell_read', 'shell_write'], denylist: ['shell_write'] },
       fs: { readScope: [TMP], writeScope: [TMP] },
       humanChannel: async () => ({ decision: 'deny' }),
     });
@@ -463,6 +466,33 @@ describe('Default actionTranslator maps shell tools to fs/bash primitives (bareg
     assert.deepEqual(filtered.map(t => t.name), ['shell_read']);
   });
 
+  // THE 0.40 TRAP (bareguard closed defaults): an unset `tools.allowlist` ASKS (rule
+  // tools.allowlist.unset), which with no humanChannel is a deny, and gate.allows() reports false for
+  // it. So a Gate with fs scopes but NO tools.allowlist makes filterTools hide EVERY tool, with no
+  // error. Adopters must set tools.allowlist alongside fs/bash/net. Pinned here on a real Gate.
+  it('TRAP (bareguard >=0.40): fs.readScope without tools.allowlist makes filterTools hide every tool; adding tools.allowlist restores them', async () => {
+    const { Gate } = await loadBareguard();
+    const tools = [
+      { name: 'shell_read', execute: async () => 'ok' },
+      { name: 'get_weather', execute: async () => 'ok' },
+    ];
+
+    const closed = new Gate({ fs: { readScope: [TMP] }, humanChannel: async () => ({ decision: 'deny' }) });
+    await closed.init();
+    assert.deepEqual(await wireGate(closed).filterTools(tools), [], 'unset tools.allowlist must hide every tool');
+    // The real call is denied too (ask with no humanChannel answer allowing it).
+    assert.notEqual(await wireGate(closed).policy('shell_read', { path: TMPX }, null), true);
+
+    const opened = new Gate({
+      tools: { allowlist: ['shell_read', 'get_weather'] },
+      fs: { readScope: [TMP] },
+      humanChannel: async () => ({ decision: 'deny' }),
+    });
+    await opened.init();
+    assert.deepEqual((await wireGate(opened).filterTools(tools)).map(t => t.name), ['shell_read', 'get_weather']);
+    assert.equal(await wireGate(opened).policy('shell_read', { path: TMPX }, null), true);
+  });
+
   // The core fix under task A: bareguard 0.19.0's fs primitive SKIPS its scope check
   // entirely on a path-less action (measured — not a documented contract; bareguard
   // flagged it may tighten to a deny in a future release). Probing the real translated
@@ -472,7 +502,8 @@ describe('Default actionTranslator maps shell tools to fs/bash primitives (bareg
   // leave scope enforcement to `policy` on the real call, which denies loudly.
   it('filterTools with NO fs config at all still offers the shell file tools; the real call is denied', async () => {
     const { Gate } = await loadBareguard();
-    const gate = new Gate({ humanChannel: async () => ({ decision: 'deny' }) });
+    // tools.allowlist is required since bareguard >=0.40 (unset = ask/deny); fs stays UNSET on purpose.
+    const gate = new Gate({ tools: { allowlist: ['shell_read', 'shell_write'] }, humanChannel: async () => ({ decision: 'deny' }) });
     await gate.init();
     const { filterTools, policy } = wireGate(gate);
     const tools = [
@@ -500,6 +531,7 @@ describe('Default actionTranslator maps shell tools to fs/bash primitives (bareg
     const { Gate } = await loadBareguard();
     const { defaultActionTranslator } = require('../src/bareguard-adapter');
     const gate = new Gate({
+      tools: { allowlist: ['shell_read', 'shell_write', 'get_weather'] },
       fs: { readScope: [TMP], writeScope: [TMP] },
       humanChannel: async () => ({ decision: 'deny' }),
     });
@@ -514,7 +546,7 @@ describe('Default actionTranslator maps shell tools to fs/bash primitives (bareg
 
   it('shell_run/shell_exec activate bash.allow via the mapped cmd', async () => {
     const { Gate } = await loadBareguard();
-    const gate = new Gate({ bash: { allow: ['ls'] }, humanChannel: async () => ({ decision: 'deny' }) });
+    const gate = new Gate({ tools: { allowlist: ['shell_run', 'shell_exec'] }, bash: { allow: ['ls'] }, humanChannel: async () => ({ decision: 'deny' }) });
     await gate.init();
     const { policy } = wireGate(gate);
 

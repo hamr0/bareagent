@@ -11,6 +11,11 @@ Running record of design decisions from bareagent's PRD §22 — resolved during
 
 > Coverage note: v0.16.2→v0.27.0 (eval-assist suite 0.17–0.19, RLM/`recurse` 0.20–0.24, BA-8/9/10/11/14 seams 0.22–0.30) were decided in their own PRDs (`eval-assist-prd.md`, `RLM_PRD.md`), which remain canonical for those. Entries below fold former standalone side-docs (`provider-fidelity-prd.md`, `BA-13-…-plan.md`, `litectx-enumerate-spec.md`) back into the main PRD; granular evidence lives in CHANGELOG/git history. (prd.md:798-810)
 
+## unreleased / bareguard 0.41 closed defaults: devDependency bump + tools.allowlist everywhere (2026-12-02)
+- **Why:** bareguard 0.40 made an unset `tools.allowlist` / `bash.allow` / `net.allowDomains` ASK (deny with no humanChannel) and `gate.allows()` false for it. A Gate with only `fs` scopes then hides every tool in `filterTools` and silently empties a canRead-wired `shell_grep`. 16 of our real-Gate tests went red on 0.41.0.
+- **Decision:** devDependency `>=0.41.0 <1.0.0` (never a caret); peerDependency stays `>=0.19.0 <1.0.0` because the adapter code is unchanged and works on both. Tests got explicit tool names in `tools.allowlist` (not `["*"]`), assertions untouched. Two TRAP tests pin the closed-default effect so an adopter-facing change in bareguard fails loudly here.
+- **Not done:** no `src/` change; `filterTools` still probes identity only. Note bareguard 0.41 declares `engines.node >=22` (our floor is 18): dev/CI only, the optional peer range is unchanged.
+
 ## unreleased / `createShellTools({ decode })` — UTF-8 with a Windows-1252 fallback (2026-11-29)
 - **Why:** fwdloop M21 am3 — a 1252 file ("Café" = `43 61 66 E9`) read as "Caf\uFFFD", and `shell_edit` could write `EF BF BD` back over the `E9`. Agreed with fwdloop before building.
 - **Named mode, not a function:** `'utf8'` (default, byte-identical) or `'utf8-else-1252'`. A function option was rejected: it would make the encoding a caller-code question, and edit needs a matching encoder. Operator-only; a model arg is ignored and the grep worker payload stays an explicit allow-list.
