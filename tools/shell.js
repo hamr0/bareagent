@@ -324,6 +324,11 @@ function dropPartialUtf8Tail(/** @type {Buffer} */ buf) {
   return buf;
 }
 
+/** The whole buffer as windows-1252 text (latin1, then the 0x80-0x9F block mapped through the table). */
+function decode1252(/** @type {Buffer} */ buf) {
+  return buf.toString('latin1').replace(/[\x80-\x9f]/g, (c) => WIN1252_HIGH[c.charCodeAt(0) - 0x80]);
+}
+
 /**
  * Decode file bytes. `'utf8'` is exactly `buf.toString('utf8')`. `'utf8-else-1252'`: valid UTF-8 (BOM kept) wins,
  * else the WHOLE buffer is windows-1252. `truncated` = the buffer was cut at a byte cap: `peek` (up to 3 bytes past
@@ -342,14 +347,13 @@ function decodeBytes(buf, mode, truncated = false, peek = Buffer.alloc(0)) {
     let utf8 = true;
     try { new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat([buf, peek]), { stream: true }); } catch { utf8 = false; }
     if (utf8) return { text: dropPartialUtf8Tail(buf).toString('utf8'), enc: 'utf8' };
-    return { text: buf.toString('latin1').replace(/[\x80-\x9f]/g, (c) => WIN1252_HIGH[c.charCodeAt(0) - 0x80]), enc: '1252' };
+    return { text: decode1252(buf), enc: '1252' };
   }
-  const head = buf;
   try {
-    UTF8_STRICT.decode(head);
-    return { text: head.toString('utf8'), enc: 'utf8' };
+    UTF8_STRICT.decode(buf);
+    return { text: buf.toString('utf8'), enc: 'utf8' };
   } catch {
-    return { text: buf.toString('latin1').replace(/[\x80-\x9f]/g, (c) => WIN1252_HIGH[c.charCodeAt(0) - 0x80]), enc: '1252' };
+    return { text: decode1252(buf), enc: '1252' };
   }
 }
 
