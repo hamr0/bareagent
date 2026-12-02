@@ -41,6 +41,7 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 
 ### Fixed
 
+- **The MCP bridge's unvetted-spawn stderr warning now escapes control characters in the server command** (same escaping as the spawn-failure label), so a command containing a newline can no longer forge a second log line.
 - **`refineWorker` system prompt no longer mentions `spawn_child`** anywhere, a tool v2 never offers (the model could waste rounds on unknown-tool calls). The delegate instruction, both worked examples and the depth-scrub text now teach doing the split itself, part by part, then combining.
 
 ### Dependencies

@@ -232,6 +232,16 @@ function resolveEnv(env) {
 // --- JSON-RPC stdio client ---
 
 /**
+ * Escape control characters (NUL/newline/etc.) as \uXXXX so a command shown in a log or error
+ * message cannot corrupt or forge a line.
+ * @param {any} v
+ * @returns {string}
+ */
+function escapeControl(v) {
+  return String(v).replace(/[\u0000-\u001f\u007f]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+/**
  * Labelled spawn-failure error. Names the command ONLY (args/env can carry tokens); control
  * characters in the command are escaped so a NUL/newline can't corrupt logs. `code` is the Node
  * error code when it is a string, else 'ESPAWN'. Node reports a bad start folder exactly like a
@@ -255,7 +265,7 @@ function spawnFailure(name, command, err, cwd) {
       });
     }
   }
-  const shown = String(command).replace(/[\u0000-\u001f\u007f]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const shown = escapeControl(command);
   return new ToolError(`MCP server "${name}" failed to start: command "${shown}" (${code})`, {
     context: { spawnError: true, server: name, code },
   });
@@ -850,8 +860,8 @@ function makeUnvettedWarner(confirmServer) {
   return (specs) => {
     if (confirmServer || warned || specs.length === 0) return;
     warned = true;
-    // Server name + command ONLY: args/env can carry tokens and stderr lands in logs. A count only.
-    const cmds = specs.map(s => `${s.name} → ${s.command}${s.args && s.args.length ? ` (${s.args.length} args)` : ''}`);
+    // Server name + command (control chars escaped) ONLY: args/env can carry tokens and stderr lands in logs. A count only.
+    const cmds = specs.map(s => `${s.name} → ${escapeControl(s.command)}${s.args && s.args.length ? ` (${s.args.length} args)` : ''}`);
     console.warn(
       `[MCP Bridge] spawning ${specs.length} server command(s) without a confirmServer hook:\n  ` +
       cmds.join('\n  ') +
