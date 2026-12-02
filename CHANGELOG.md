@@ -6,7 +6,7 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 
 ### Added
 
-- **`wireGate(gate).canRead(absPath, {isDir, tool})`** — a ready-made `createShellTools({ canRead })` arbiter (probes `{type:'read', tool, path}`). Allowed -> `true`; when the gate has `explain()` (bareguard releases that ship `gate.explain`) and the ask is an UNSET-area ask (`tools.allowlist` / `bash.allow` / `net.allowDomains` not configured), it THROWS a `ToolError` (`context:{bareguardUnset:true, unset:[ruleNames]}`, message names only the missing config keys, never the path) instead of silently pruning everything; any other not-allowed -> `false` (prune, as before). Without `gate.explain` it is `gate.allows(...)`, identical to the hand-written wiring. New `Gate` typedef field `explain?` and `GateExplanation` typedef.
+- **`wireGate(gate).canRead(absPath, {isDir, tool})`** — a ready-made `createShellTools({ canRead })` arbiter (probes `{type:'read', tool, path}`). Allowed -> `true`; when the gate has `explain()` (bareguard 0.42.0+ ships `gate.explain`) and the ask is an UNSET-area ask (`tools.allowlist` / `bash.allow` / `net.allowDomains` not configured), it THROWS a `ToolError` (`context:{bareguardUnset:true, unset:[ruleNames]}`, message names only the missing config keys, never the path) instead of silently pruning everything; any other not-allowed -> `false` (prune, as before). Without `gate.explain` it is `gate.allows(...)`, identical to the hand-written wiring. New `Gate` typedef field `explain?` and `GateExplanation` typedef.
 
 ### Changed
 
@@ -14,7 +14,7 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 - **`wireGate().filterTools` warns ONCE per wireGate instance when a tool is hidden because a config area is unset** (e.g. "tools.allowlist is not set, so 12 tools are hidden; set tools.allowlist (or ["*"] to open all)"), using `gate.explain()` in place of `gate.allows()` (same identity probe, same returned list). Warn, not throw: filterTools only discovers, the real call is still gated. Without `gate.explain` (older bareguard) the `allows()` path runs unchanged, no warning.
 - **`shell_grep` passes a `ToolError` with `context.bareguardUnset === true` thrown by `canRead` through UNCHANGED** (fixed text + config keys, safe). Every other `canRead` throw keeps the type-only rejection; `HaltError` still propagates.
 
-- **bareguard devDependency `>=0.19.2 <1.0.0` -> `>=0.41.0 <1.0.0` (dev-only; the peerDependency stays `>=0.19.0 <1.0.0`, the adapter works on both).** bareguard 0.40 closed its defaults: an unset `tools.allowlist`, `bash.allow` or `net.allowDomains` now asks (`tools.allowlist.unset` etc.), which with no humanChannel is a deny, and `gate.allows()` is false for it. No `src/` behaviour change.
+- **bareguard devDependency `>=0.19.2 <1.0.0` -> `>=0.42.0 <1.0.0` (dev-only; 0.42.0 ships `gate.explain`, so the real-Gate explain tests run instead of skipping; the peerDependency stays `>=0.19.0 <1.0.0`, the adapter works on both).** bareguard 0.40 closed its defaults: an unset `tools.allowlist`, `bash.allow` or `net.allowDomains` now asks (`tools.allowlist.unset` etc.), which with no humanChannel is a deny, and `gate.allows()` is false for it. No `src/` behaviour change.
 
 ### Docs
 

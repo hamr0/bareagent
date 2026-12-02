@@ -111,7 +111,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.19.19",
-    "bareguard": ">=0.41.0 <1.0.0",
+    "bareguard": ">=0.42.0 <1.0.0",
     "litectx": "^0.43.1",
     "typescript": "^5.7.0"
   }
