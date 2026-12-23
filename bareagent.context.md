@@ -777,6 +777,8 @@ scheduler.start(async (job) => {
 });
 ```
 
+Job `status` is `'active'`, `'done'` (a `once` job that has run) or `'failed'`. A recurring job that cannot be rescheduled (e.g. `cron-parser` missing) becomes `'failed'` and never runs again: `remove(id)` it and `add` it again. That error goes to `onError`, or to `console.warn` when none is set. A job-file save error goes to `onError`, or to `console.warn` when none is set (the file is stale, so a job may run again after a restart). Handler errors go to `onError` (silent without one). None of them stops the tick loop.
+
 ## Wiring with Planner + StateMachine
 
 ```javascript
@@ -1100,7 +1102,7 @@ These are deliberately NOT in bare-agent. Don't look for them — build them fro
 | **Rate limiting** | Per-provider, per-endpoint | Wrap `provider.generate` with a rate-limiting function. |
 | **Hooks (lifecycle events)** | You own the code — add behavior directly | Stream subscriptions for after-the-fact hooks. Wrap tool `execute` functions for before/after semantics. |
 | **Heartbeat (ambient awareness)** | "Check if anything needs attention" scope is your domain | Scheduler recurring job where the LLM triages: `scheduler.add({ type: 'recurring', schedule: '30m', action: 'Check if anything needs attention' })`. |
-| **Cron** | **This IS built in** | Scheduler supports cron expressions (requires `cron-parser` peer dep) and relative schedules (`5s`, `30m`, `2h`, `1d`) natively. |
+| **Cron** | **This IS built in** | Scheduler supports cron expressions (requires the optional `cron-parser` dependency) and relative schedules (`5s`, `30m`, `2h`, `1d`) natively. |
 
 For full recipes with code examples, see `docs/archive/usage-guide.md` § "Patterns, Not Features".
 
@@ -1141,7 +1143,7 @@ Stale example removed in 0.10.4: `examples/mcp-bridge-gov.js` (used a hard-coded
 ## Gotchas
 
 1. **Anthropic requires apiKey** — OpenAI and Ollama don't (for local/keyless endpoints).
-2. **Cron schedules require `cron-parser`** — it's an optional dep. Relative schedules (`5s`, `30m`, `2h`, `1d`) work without it.
+2. **Cron schedules require `cron-parser`** — it's an optional dep. Relative schedules (`5s`, `30m`, `2h`, `1d`) work without it. It must be 5.x, which rejects a value listed twice (`0 0 * * 0,7`) that 4.x accepted: a saved recurring job with such a schedule runs once more, then becomes `'failed'`.
 3. **SQLiteStore requires `better-sqlite3`** — it's a peer dep. JsonFileStore has zero deps.
 4. **Scheduler runs jobs sequentially within a tick** — if one handler takes 5s, others wait. Use short handlers or offload work.
 5. **Ollama tool call IDs are synthetic** — `call_${Date.now()}`. Works fine but IDs aren't stable across retries.

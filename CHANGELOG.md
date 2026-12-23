@@ -2,6 +2,24 @@
 
 All notable changes to bare-agent are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **`Scheduler` cron schedules work again with `cron-parser` 5.** v5 removed the `parseExpression` export, so every cron schedule was rejected as `Cannot parse schedule`. The scheduler now calls `CronExpressionParser.parse`. v4 is not supported.
+- **A missing `cron-parser` package is no longer reported as a bad schedule.** The error says the optional package is needed. A wrong major version and a broken install are reported as such too. A bad expression keeps the same message. Missing-package and bad-expression errors now carry the original error as `cause`.
+
+- **A failed reschedule or job-file save no longer crashes the process.** An error there, or a rejecting async `onError`, escaped the `Scheduler` tick as an unhandled rejection. A recurring job that cannot be rescheduled now gets `status: 'failed'` (a new value) and never runs again: remove it and add it again. The error goes to `onError`, or to `console.warn` when none is set. A save error goes to `onError`, or to `console.warn` when none is set (the jobs file is stale, so a job may run again after a restart), and the loop continues.
+
+### Security
+
+- **`cron-parser` optionalDependency `^4.9.0` -> `^5.10.1`** (security update, PR #85).
+
+### Changed
+
+- **Cron expression handling differs between `cron-parser` 4.9.0 and 5.10.1.** Now rejected, previously accepted: a whitespace-only schedule (`" "`), which v4 ran every minute; and a value listed twice (`0 0 * * 0,7` is Sunday twice, `1-5,3 * * * *`, `0 9,9 * * *`). A recurring job with a repeated value already saved in a jobs file runs once after upgrading and then becomes `'failed'`: rewrite the expression without the repeat. Now accepted, previously rejected: `?` as a wildcard, `H` (a random value picked on each parse, so a recurring job moves every time it is rescheduled), `@annually`, `@minutely`, `@secondly`, `@weekdays`, `@weekends`. In time zone `Australia/Lord_Howe`, 5.10.1 can throw `loop limit exceeded` near clock changes (4 of 1,460 sampled start times over 2026 for `0 3 * * *`; 0 for 4.9.0). Apart from the differences listed here, next-run times matched for every expression compared.
+- **`better-sqlite3` `^11.10.0` added to devDependencies (dev-only).** The SQLite tests had been running in CI only because of a lockfile entry that the `cron-parser` update dropped, after which they skipped. The optional peerDependency stays `>=9.0.0`.
+
 ## [0.63.0] - 2026-12-02
 
 ### Added

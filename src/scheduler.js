@@ -35,7 +35,7 @@ class Scheduler {
   /**
    * @param {SchedulerOptions} [options={}]
    * @when you need to fire agent turns on a schedule — cron expressions or relative intervals — driven by a periodic tick
-   * @fails an errored job routes to the onError handler and never crashes the tick loop; a malformed cron/interval is rejected when the job is added.
+   * @fails an errored job routes to the onError handler and never crashes the tick loop; a malformed cron/interval, or a cron schedule without the optional cron-parser package, is rejected when the job is added.
    * @example
    *   const sched = new Scheduler({ interval: 60000 });
    *   sched.add({ id: 'poll', cron: '0 * * * *', run });
@@ -59,6 +59,23 @@ class Scheduler {
 
   _save() {
     if (this._file) writeFileSync(this._file, JSON.stringify(this._jobs, null, 2));
+  }
+
+  /**
+   * Hand an error to onError. Neither a throw nor a rejection from it may escape the tick.
+   * @param {unknown} err
+   * @param {Job} job
+   * @param {string} [warning] - `console.warn`ed with the error message when there is no onError.
+   * @private
+   */
+  _report(err, job, warning) {
+    if (!this.onError) {
+      if (warning) console.warn(`[Scheduler] ${warning}: ${/** @type {Error} */ (err).message}`);
+      return;
+    }
+    try {
+      Promise.resolve(this.onError(err, job)).catch(() => {});
+    } catch { /* swallow onError throws */ }
   }
 
   /** @param {{ type?: string, schedule: string, action: * }} job */
@@ -97,6 +114,11 @@ class Scheduler {
    * - Within a single tick, due jobs are executed sequentially (awaited one at a time).
    * - If a handler throws, the error is passed to `onError(err, job)` if configured.
    *   The tick loop continues to the next job — handler errors never crash the scheduler.
+   * - If a recurring job cannot be rescheduled, its `status` becomes `'failed'` and it never
+   *   runs again (remove it and add it again). The error goes to `onError`, or to `console.warn`.
+   * - If saving the job file fails, the error goes to `onError`, or to `console.warn` (the file
+   *   is stale, so a job may run again after a restart). The loop continues.
+   * - A throwing or rejecting `onError` is ignored.
    *
    * @param {(job: object) => Promise<void>} handler - Async function called for each due job.
    */
@@ -113,15 +135,24 @@ class Scheduler {
         try {
           await handler(job);
         } catch (err) {
-          try { this.onError?.(err, job); } catch { /* swallow onError throws */ }
+          this._report(err, job);
         } finally {
           this._running.delete(job.id);
           if (job.type === 'once') {
             job.status = 'done';
           } else {
-            job.nextRun = this._parseSchedule(job.schedule).toISOString();
+            try {
+              job.nextRun = this._parseSchedule(job.schedule).toISOString();
+            } catch (err) {
+              job.status = 'failed';
+              this._report(err, job, `Job ${job.id} failed and will not run again`);
+            }
           }
-          this._save();
+          try {
+            this._save();
+          } catch (err) {
+            this._report(err, job, `Could not save the jobs file; job ${job.id} may run again after a restart`);
+          }
         }
       }
     };
@@ -140,6 +171,8 @@ class Scheduler {
    * @param {string} schedule - Relative ('5s','30m','2h','1d') or cron expression.
    * @returns {Date} The next run time.
    * @throws {Error} `[Scheduler] Cannot parse schedule` — when format is not recognized.
+   * @throws {Error} `[Scheduler] Cron schedule ... needs the optional \`cron-parser\` package` — cron schedule, package not installed.
+   * @throws {Error} `[Scheduler] Unsupported \`cron-parser\` version` — installed package lacks the v5 API.
    * @private
    */
   _parseSchedule(schedule) {
@@ -152,12 +185,23 @@ class Scheduler {
       const ms = units[unit];
       return new Date(Date.now() + Number(n) * ms);
     }
-    // Cron: try cron-parser
+    // Cron: cron-parser is an optionalDependency, so load it only when needed.
+    let CronExpressionParser;
     try {
-      const { parseExpression } = require('cron-parser');
-      return parseExpression(schedule).next().toDate();
-    } catch {
-      throw new Error(`[Scheduler] Cannot parse schedule: "${schedule}". Use relative (5s/30m/2h/1d) or cron expression.`);
+      ({ CronExpressionParser } = require('cron-parser'));
+    } catch (err) {
+      // Only cron-parser itself being absent; a broken install surfaces as-is.
+      const { code, message } = /** @type {NodeJS.ErrnoException} */ (err);
+      if (code !== 'MODULE_NOT_FOUND' || !message.includes("'cron-parser'")) throw err;
+      throw new Error(`[Scheduler] Cron schedule "${schedule}" needs the optional \`cron-parser\` package: npm install cron-parser@^5`, { cause: err });
+    }
+    if (typeof CronExpressionParser?.parse !== 'function') {
+      throw new Error('[Scheduler] Unsupported `cron-parser` version: CronExpressionParser.parse is missing (need ^5).');
+    }
+    try {
+      return CronExpressionParser.parse(schedule).next().toDate();
+    } catch (err) {
+      throw new Error(`[Scheduler] Cannot parse schedule: "${schedule}". Use relative (5s/30m/2h/1d) or cron expression.`, { cause: err });
     }
   }
 }

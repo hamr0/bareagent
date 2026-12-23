@@ -152,7 +152,8 @@ new Memory({
 const { Scheduler } = require('bare-agent');
 new Scheduler({
   file: './jobs.json',  // Optional persistence
-  tickInterval: 60000,  // ms between checks
+  interval: 60000,      // ms between checks
+  onError: (err, job) => {},  // Optional: handler, reschedule and save errors
 })
 ```
 (prd.md:2340-2347)
@@ -161,6 +162,7 @@ new Scheduler({
 - **`remove(jobId) -> void`**
 - **`list() -> [jobs]`** (copies)
 - **`start(handler) -> void`** — handler: `async (job) => {}`
+- Job `status`: `'active'`, `'done'`, or `'failed'` (a recurring job that could not be rescheduled; it never runs again, so remove and re-add it)
 - **`stop() -> void`** (idempotent)
 (prd.md:2351-2358)
 

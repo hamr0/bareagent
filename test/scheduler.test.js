@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { mkdtempSync, rmSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
+const Module = require('node:module');
 const { Scheduler } = require('../src/scheduler');
 
 describe('Scheduler', () => {
@@ -85,6 +86,63 @@ describe('Scheduler', () => {
       () => sched.add({ schedule: 'banana', action: 'test' }),
       /Cannot parse schedule/
     );
+  });
+
+  it('computes the cron next run from the expression', () => {
+    const sched = new Scheduler();
+    const before = Date.now();
+    sched.add({ schedule: '30 14 * * 3', action: 'test' });
+    const next = new Date(sched.list()[0].nextRun);
+    assert.equal(next.getHours(), 14);
+    assert.equal(next.getMinutes(), 30);
+    assert.equal(next.getDay(), 3);
+    assert.ok(next.getTime() > before && next.getTime() <= before + 8 * 86400000);
+  });
+
+  it('keeps the parser error as cause for a bad cron expression', () => {
+    const schedule = '99 * * * *';
+    assert.throws(
+      () => new Scheduler().add({ schedule, action: 'test' }),
+      (err) => {
+        assert.equal(err.message, `[Scheduler] Cannot parse schedule: "${schedule}". Use relative (5s/30m/2h/1d) or cron expression.`);
+        assert.match(err.cause.message, /99/);
+        return true;
+      }
+    );
+  });
+
+  // Replaces what require('cron-parser') yields, without touching node_modules.
+  const stubCronParser = (t, load) => {
+    const realLoad = Module._load;
+    t.mock.method(Module, '_load', function (request, ...rest) {
+      return request === 'cron-parser' ? load() : realLoad.call(this, request, ...rest);
+    });
+  };
+
+  const notFound = (name) => () => {
+    throw Object.assign(new Error(`Cannot find module '${name}'`), { code: 'MODULE_NOT_FOUND' });
+  };
+
+  it('says the optional package is needed when cron-parser is missing', (t) => {
+    stubCronParser(t, notFound('cron-parser'));
+    assert.throws(
+      () => new Scheduler().add({ schedule: '0 7 * * *', action: 'test' }),
+      (err) => {
+        assert.match(err.message, /needs the optional `cron-parser` package/);
+        assert.doesNotMatch(err.message, /Cannot parse/);
+        assert.equal(err.cause.code, 'MODULE_NOT_FOUND');
+        return true;
+      }
+    );
+  });
+
+  it('does not report a broken install or wrong version as a bad schedule', (t) => {
+    let load = notFound('luxon');
+    stubCronParser(t, () => load());
+    const add = () => new Scheduler().add({ schedule: '0 7 * * *', action: 'test' });
+    assert.throws(add, { message: "Cannot find module 'luxon'" });
+    load = () => ({});
+    assert.throws(add, /Unsupported `cron-parser` version/);
   });
 
   it('start runs due jobs', async () => {
@@ -206,6 +264,102 @@ describe('Scheduler', () => {
     assert.equal(errors.length, 1);
     assert.equal(errors[0].message, 'handler broke');
     assert.equal(errors[0].action, 'fail-job');
+  });
+
+  // Polls instead of sleeping a fixed time, so a loaded machine does not flake.
+  const waitFor = async (cond) => {
+    const deadline = Date.now() + 5000;
+    while (!cond()) {
+      assert.ok(Date.now() < deadline, 'timed out waiting for the tick loop');
+      await new Promise(r => setTimeout(r, 10));
+    }
+  };
+
+  const past = () => new Date(Date.now() - 1000).toISOString();
+
+  // A recurring job that is due now and cannot be rescheduled afterwards.
+  const addUnschedulable = (sched) => {
+    sched.add({ schedule: '1h', action: 'bad', type: 'recurring' });
+    Object.assign(sched._jobs.at(-1), { schedule: 'banana', nextRun: past() });
+  };
+
+  it('a failed reschedule fails only that job and the tick loop continues', async (t) => {
+    const file = join(dir, 'jobs.json');
+    const errors = [];
+    const sched = new Scheduler({ file, interval: 20, onError: (err, job) => errors.push([err, job]) });
+    t.after(() => sched.stop());
+    addUnschedulable(sched);
+    sched.add({ schedule: '1h', action: 'ok', type: 'recurring' });
+    sched._jobs[1].nextRun = past();
+
+    const ran = [];
+    sched.start((job) => { ran.push(job.action); });
+    await waitFor(() => ran.length === 2);
+    sched._jobs[1].nextRun = past();
+    await waitFor(() => ran.length === 3);
+
+    assert.deepEqual(ran, ['bad', 'ok', 'ok']);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0][0].message, /Cannot parse schedule/);
+    assert.equal(errors[0][1].action, 'bad');
+    assert.deepEqual(sched.list().map(j => j.status), ['failed', 'active']);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8'))[0].status, 'failed');
+  });
+
+  it('warns once about a failed reschedule when there is no onError', async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const sched = new Scheduler({ interval: 20 });
+    t.after(() => sched.stop());
+    addUnschedulable(sched);
+    sched.start(() => {});
+    await waitFor(() => warn.mock.callCount() > 0);
+    await new Promise(r => setTimeout(r, 100));
+
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(warn.mock.calls[0].arguments[0], /Job 1 failed and will not run again/);
+  });
+
+  it('a failed save inside the tick goes to onError and the loop continues', async (t) => {
+    const sub = mkdtempSync(join(dir, 'gone-'));
+    const errors = [];
+    const sched = new Scheduler({ file: join(sub, 'jobs.json'), interval: 20, onError: (err) => errors.push(err) });
+    t.after(() => sched.stop());
+    sched.add({ schedule: '0s', action: 'first' });
+    sched.add({ schedule: '0s', action: 'second' });
+    rmSync(sub, { recursive: true });
+
+    const ran = [];
+    sched.start((job) => { ran.push(job.action); });
+    await waitFor(() => errors.length === 2);
+
+    assert.deepEqual(ran, ['first', 'second']);
+    assert.deepEqual(errors.map(e => e.code), ['ENOENT', 'ENOENT']);
+    assert.deepEqual(sched.list().map(j => j.status), ['done', 'done']);
+  });
+
+  it('warns about a failed save when there is no onError', async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const sub = mkdtempSync(join(dir, 'gone-'));
+    const sched = new Scheduler({ file: join(sub, 'jobs.json'), interval: 20 });
+    t.after(() => sched.stop());
+    sched.add({ schedule: '0s', action: 'x' });
+    rmSync(sub, { recursive: true });
+    sched.start(() => {});
+    await waitFor(() => warn.mock.callCount() > 0);
+
+    assert.match(warn.mock.calls[0].arguments[0], /Could not save the jobs file; job 1 may run again after a restart: .*ENOENT/);
+    assert.equal(sched.list()[0].status, 'done');
+  });
+
+  it('a rejecting async onError does not escape the tick', async (t) => {
+    let calls = 0;
+    const sched = new Scheduler({ interval: 20, onError: async () => { calls++; throw new Error('onError broke'); } });
+    t.after(() => sched.stop());
+    sched.add({ schedule: '0s', action: 'x' });
+    sched.start(() => { throw new Error('handler broke'); });
+    await waitFor(() => calls === 1);
+    // An unhandled rejection would fail this test once the event loop turns.
+    await new Promise(r => setTimeout(r, 50));
   });
 
   it('overlap prevention skips job still running on next tick', async () => {
