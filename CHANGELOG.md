@@ -17,7 +17,8 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 
 ### Changed
 
-- **Cron expression handling differs between `cron-parser` 4.9.0 and 5.10.1.** Now rejected, previously accepted: a whitespace-only schedule (`" "`), which v4 ran every minute. Now accepted, previously rejected: `?` as a wildcard, `H` (a random value picked on each parse, so a recurring job moves every time it is rescheduled), `@annually`, `@minutely`, `@secondly`, `@weekdays`, `@weekends`. Next-run times matched for every other expression compared.
+- **Cron expression handling differs between `cron-parser` 4.9.0 and 5.10.1.** Now rejected, previously accepted: a whitespace-only schedule (`" "`), which v4 ran every minute; and a value listed twice (`0 0 * * 0,7` is Sunday twice, `1-5,3 * * * *`, `0 9,9 * * *`). A recurring job with a repeated value already saved in a jobs file runs once after upgrading and then becomes `'failed'`: rewrite the expression without the repeat. Now accepted, previously rejected: `?` as a wildcard, `H` (a random value picked on each parse, so a recurring job moves every time it is rescheduled), `@annually`, `@minutely`, `@secondly`, `@weekdays`, `@weekends`. In time zone `Australia/Lord_Howe`, 5.10.1 can throw `loop limit exceeded` near clock changes (4 of 1,460 sampled start times over 2026 for `0 3 * * *`; 0 for 4.9.0). Apart from the differences listed here, next-run times matched for every expression compared.
+- **`better-sqlite3` `^11.10.0` added to devDependencies (dev-only).** The SQLite tests had been running in CI only because of a lockfile entry that the `cron-parser` update dropped, after which they skipped. The optional peerDependency stays `>=9.0.0`.
 
 ## [0.63.0] - 2026-12-02
 
