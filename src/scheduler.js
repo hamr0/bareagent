@@ -65,11 +65,11 @@ class Scheduler {
    * Hand an error to onError. Neither a throw nor a rejection from it may escape the tick.
    * @param {unknown} err
    * @param {Job} job
-   * @param {string} [warning] - `console.warn`ed with the error message when there is no onError.
+   * @param {string} [warning] - `console.warn`ed with the error message when onError is not a function.
    * @private
    */
   _report(err, job, warning) {
-    if (!this.onError) {
+    if (typeof this.onError !== 'function') {
       if (warning) console.warn(`[Scheduler] ${warning}: ${/** @type {Error} */ (err).message}`);
       return;
     }

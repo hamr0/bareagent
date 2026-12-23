@@ -7,10 +7,15 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 ### Fixed
 
 - **A named pipe no longer hangs the shell file tools.** `shell_read`, `shell_write`, `shell_edit`, and `shell_grep` (FIFO root with `noFollowSymlinks`) could block forever on a FIFO, with no timeout, and each hung call held a libuv threadpool thread.
+- **A non-function `onError` no longer hides `Scheduler` warnings.** With e.g. `onError: 'x'`, a failed reschedule or job-file save was silent; it now goes to `console.warn`.
 
 ### Changed
 
 - **Behaviour change: the shell file tools now refuse a pipe or socket** (`<tool>: refusing to open <path>: it is a pipe or socket, not a file`), including a pipe with a live peer, which used to work (also `/dev/stdin` when stdin is a pipe or socket). To read or write a pipe, use `shell_run` / `shell_exec`, which have a timeout. Every open also adds `O_NONBLOCK`, so a device with no data ready (e.g. `/dev/tty` with no input) now fails with `EAGAIN` instead of waiting. Regular files and directories are unchanged.
+
+### Dependencies
+
+- **`semver` 7.7.4 -> 7.8.6 in the lockfile** (dev tree only). Clears a moderate ReDoS advisory (GHSA-rfgr-cjwv-66j6; `npm audit`: 0).
 
 ## [0.63.1] - 2026-12-23
 

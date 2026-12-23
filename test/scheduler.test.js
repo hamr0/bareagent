@@ -362,6 +362,29 @@ describe('Scheduler', () => {
     await new Promise(r => setTimeout(r, 50));
   });
 
+  it('a synchronously throwing onError does not escape the tick', async (t) => {
+    let calls = 0;
+    const sched = new Scheduler({ interval: 20, onError: () => { calls++; throw new Error('onError broke'); } });
+    t.after(() => sched.stop());
+    sched.add({ schedule: '0s', action: 'x' });
+    sched.start(() => { throw new Error('handler broke'); });
+    await waitFor(() => calls === 1);
+    // A throw escaping the tick is an unhandled rejection, which fails this test once the event loop turns.
+    await new Promise(r => setTimeout(r, 50));
+  });
+
+  it('warns about a failed reschedule when onError is not a function', async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const sched = new Scheduler({ interval: 20, onError: /** @type {any} */ ('x') });
+    t.after(() => sched.stop());
+    addUnschedulable(sched);
+    sched.start(() => {});
+    await waitFor(() => sched.list()[0].status === 'failed');
+
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(warn.mock.calls[0].arguments[0], /Job 1 failed and will not run again/);
+  });
+
   it('overlap prevention skips job still running on next tick', async () => {
     const sched = new Scheduler({ interval: 30 });
     sched.add({ schedule: '0s', action: 'slow', type: 'recurring' });

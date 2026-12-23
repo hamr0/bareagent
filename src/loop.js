@@ -108,7 +108,7 @@ const THINKING_STATUS_RANK = Object.assign(Object.create(null), { applied: 0, un
 // the Sonnet-tier default — the common workhorse rate, "usually more expensive" than the cheap models
 // so a budget cap over- rather than under-reports on an unrecognized model, without the absurd
 // over-report an Opus ceiling would inflict on a cheap one. Any 'default'-priced round ALSO emits a
-// one-time loud warning per Loop instance (pass-but-warn) so the guess is never quietly relied on — a
+// loud warning once per PROCESS per rate source (pass-but-warn) so the guess is never quietly relied on — a
 // caller pricing a different/cheaper model passes `rates` to correct it (and silence the warning).
 // Rates are USD per 1K tokens; `cacheReadMult`/`cacheWriteMult` are multipliers ON the input rate for
 // the two cache tiers (default to Anthropic's 0.1×/1.25× when omitted).
