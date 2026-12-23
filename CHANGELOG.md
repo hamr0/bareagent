@@ -8,6 +8,7 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 
 - **A named pipe no longer hangs the shell file tools.** `shell_read`, `shell_write`, `shell_edit`, and `shell_grep` (FIFO root with `noFollowSymlinks`) could block forever on a FIFO, with no timeout, and each hung call held a libuv threadpool thread.
 - **A non-function `onError` no longer hides `Scheduler` warnings.** With e.g. `onError: 'x'`, a failed reschedule or job-file save was silent; it now goes to `console.warn`.
+- **A failed save no longer changes `Scheduler` jobs.** `add()` kept a job it had thrown for (so a retry ran it twice), and `remove()` dropped a job that was still in the file.
 
 ### Changed
 

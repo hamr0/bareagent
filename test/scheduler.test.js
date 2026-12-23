@@ -2,7 +2,7 @@
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtempSync, rmSync, readFileSync } = require('node:fs');
+const { mkdtempSync, mkdirSync, rmSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
 const Module = require('node:module');
@@ -40,6 +40,45 @@ describe('Scheduler', () => {
     const id = sched.add({ schedule: '1h', action: 'test' });
     sched.remove(id);
     assert.equal(sched.list().length, 0);
+  });
+
+  // A missing parent folder makes the save fail for any user (chmod would not stop root).
+  it('a failed add leaves no job behind, so it never runs', async (t) => {
+    const sched = new Scheduler({ file: join(dir, 'missing', 'jobs.json'), interval: 20 });
+    t.after(() => sched.stop());
+    assert.throws(() => sched.add({ schedule: '0s', action: 'x' }), { code: 'ENOENT' });
+    assert.deepEqual(sched.list(), []);
+
+    let runs = 0;
+    sched.start(() => { runs++; });
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(runs, 0);
+  });
+
+  it('a retry after a failed add yields exactly one job', () => {
+    const file = join(dir, 'missing', 'jobs.json');
+    const sched = new Scheduler({ file });
+    assert.throws(() => sched.add({ schedule: '1h', action: 'x' }), { code: 'ENOENT' });
+    mkdirSync(join(dir, 'missing'));
+    const id = sched.add({ schedule: '1h', action: 'x' });
+    assert.deepEqual(sched.list().map(j => j.id), [id]);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).map(j => j.id), [id]);
+  });
+
+  it('a failed remove keeps the job, and a later remove works', () => {
+    const folder = join(dir, 'sub');
+    mkdirSync(folder);
+    const file = join(folder, 'jobs.json');
+    const sched = new Scheduler({ file });
+    const id = sched.add({ schedule: '1h', action: 'x' });
+    rmSync(folder, { recursive: true });
+    assert.throws(() => sched.remove(id), { code: 'ENOENT' });
+    assert.deepEqual(sched.list().map(j => j.id), [id]);
+
+    mkdirSync(folder);
+    sched.remove(id);
+    assert.deepEqual(sched.list(), []);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), []);
   });
 
   it('parses relative schedule: seconds', () => {

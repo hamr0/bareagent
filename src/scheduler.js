@@ -57,8 +57,9 @@ class Scheduler {
       : 1;
   }
 
-  _save() {
-    if (this._file) writeFileSync(this._file, JSON.stringify(this._jobs, null, 2));
+  /** @param {Job[]} [jobs] - The list to write; defaults to the current one. */
+  _save(jobs = this._jobs) {
+    if (this._file) writeFileSync(this._file, JSON.stringify(jobs, null, 2));
   }
 
   /**
@@ -78,11 +79,14 @@ class Scheduler {
     } catch { /* swallow onError throws */ }
   }
 
-  /** @param {{ type?: string, schedule: string, action: * }} job */
+  /**
+   * Add a job. A failed save throws and changes nothing.
+   * @param {{ type?: string, schedule: string, action: * }} job
+   */
   add(job) {
     const id = this._nextId++;
     const nextRun = this._parseSchedule(job.schedule);
-    this._jobs.push({
+    const entry = {
       id,
       type: job.type || 'once',
       schedule: job.schedule,
@@ -90,15 +94,21 @@ class Scheduler {
       status: 'active',
       nextRun: nextRun.toISOString(),
       createdAt: new Date().toISOString(),
-    });
-    this._save();
+    };
+    this._save([...this._jobs, entry]);
+    // push, not reassign: a running tick iterates this array.
+    this._jobs.push(entry);
     return id;
   }
 
-  /** @param {number} jobId */
+  /**
+   * Remove a job. A failed save throws and changes nothing.
+   * @param {number} jobId
+   */
   remove(jobId) {
-    this._jobs = this._jobs.filter((/** @type {Job} */ j) => j.id !== jobId);
-    this._save();
+    const jobs = this._jobs.filter((/** @type {Job} */ j) => j.id !== jobId);
+    this._save(jobs);
+    this._jobs = jobs;
   }
 
   list() {
