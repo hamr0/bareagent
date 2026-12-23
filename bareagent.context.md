@@ -1143,7 +1143,7 @@ Stale example removed in 0.10.4: `examples/mcp-bridge-gov.js` (used a hard-coded
 ## Gotchas
 
 1. **Anthropic requires apiKey** — OpenAI and Ollama don't (for local/keyless endpoints).
-2. **Cron schedules require `cron-parser`** — it's an optional dep. Relative schedules (`5s`, `30m`, `2h`, `1d`) work without it.
+2. **Cron schedules require `cron-parser`** — it's an optional dep. Relative schedules (`5s`, `30m`, `2h`, `1d`) work without it. It must be 5.x, which rejects a value listed twice (`0 0 * * 0,7`) that 4.x accepted: a saved recurring job with such a schedule runs once more, then becomes `'failed'`.
 3. **SQLiteStore requires `better-sqlite3`** — it's a peer dep. JsonFileStore has zero deps.
 4. **Scheduler runs jobs sequentially within a tick** — if one handler takes 5s, others wait. Use short handlers or offload work.
 5. **Ollama tool call IDs are synthetic** — `call_${Date.now()}`. Works fine but IDs aren't stable across retries.

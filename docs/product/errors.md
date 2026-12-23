@@ -96,9 +96,13 @@ The circuit breaker tracks failures per key. After `threshold` failures, calls a
 
 | Error | When | Fix |
 |-------|------|-----|
-| `[Scheduler] Cannot parse schedule: "X"` | Schedule string is not relative (`5s/30m/2h/1d`) and not valid cron | Use relative format (`30m`, `2h`) or a cron expression (`0 7 * * 1-5`). Cron requires `cron-parser` package |
+| `[Scheduler] Cannot parse schedule: "X"` | Schedule string is not relative (`5s/30m/2h/1d`) and not valid cron | Use relative format (`30m`, `2h`) or a cron expression (`0 7 * * 1-5`). Cron requires `cron-parser` package. The parser's own reason is on `err.cause`. `cron-parser` 5 rejects a value listed twice (`0,7` in day-of-week, `1-5,3`), which 4.x accepted |
+| `[Scheduler] Cron schedule "X" needs the optional \`cron-parser\` package` | Cron schedule, package not installed | `npm install cron-parser@^5` |
+| `[Scheduler] Unsupported \`cron-parser\` version` | Installed `cron-parser` is not 5.x | `npm install cron-parser@^5` |
 
 **Handler errors:** If a handler passed to `start()` throws, the error is passed to `onError(err, job)` if configured. The tick loop continues — handler errors never crash the scheduler.
+
+**Reschedule and save errors:** A recurring job that cannot be rescheduled gets `status: 'failed'` and never runs again (`remove()` it and `add()` it again). A job-file save error leaves the file stale. Both go to `onError`, or to `console.warn` when none is set.
 
 ## Checkpoint
 

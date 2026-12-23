@@ -46,13 +46,13 @@ OPENAI_API_KEY=$(pass amr/openai_api | head -1)
 npm install better-sqlite3
 ```
 
-### Cron schedule "cron-parser not installed" error
+### Cron schedule "needs the optional `cron-parser` package" error
 
 **Symptom:** Scheduler throws when using cron syntax like `0 7 * * 1-5`.
 
 **Fix:** Install the optional dependency:
 ```bash
-npm install cron-parser
+npm install cron-parser@^5
 ```
 
 Relative schedules (`5s`, `30m`, `2h`, `1d`) work without cron-parser.
