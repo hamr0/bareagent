@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { mkdtempSync, rmSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
+const Module = require('node:module');
 const { Scheduler } = require('../src/scheduler');
 
 describe('Scheduler', () => {
@@ -85,6 +86,63 @@ describe('Scheduler', () => {
       () => sched.add({ schedule: 'banana', action: 'test' }),
       /Cannot parse schedule/
     );
+  });
+
+  it('computes the cron next run from the expression', () => {
+    const sched = new Scheduler();
+    const before = Date.now();
+    sched.add({ schedule: '30 14 * * 3', action: 'test' });
+    const next = new Date(sched.list()[0].nextRun);
+    assert.equal(next.getHours(), 14);
+    assert.equal(next.getMinutes(), 30);
+    assert.equal(next.getDay(), 3);
+    assert.ok(next.getTime() > before && next.getTime() <= before + 8 * 86400000);
+  });
+
+  it('keeps the parser error as cause for a bad cron expression', () => {
+    const schedule = '99 * * * *';
+    assert.throws(
+      () => new Scheduler().add({ schedule, action: 'test' }),
+      (err) => {
+        assert.equal(err.message, `[Scheduler] Cannot parse schedule: "${schedule}". Use relative (5s/30m/2h/1d) or cron expression.`);
+        assert.match(err.cause.message, /99/);
+        return true;
+      }
+    );
+  });
+
+  // Replaces what require('cron-parser') yields, without touching node_modules.
+  const stubCronParser = (t, load) => {
+    const realLoad = Module._load;
+    t.mock.method(Module, '_load', function (request, ...rest) {
+      return request === 'cron-parser' ? load() : realLoad.call(this, request, ...rest);
+    });
+  };
+
+  const notFound = (name) => () => {
+    throw Object.assign(new Error(`Cannot find module '${name}'`), { code: 'MODULE_NOT_FOUND' });
+  };
+
+  it('says the optional package is needed when cron-parser is missing', (t) => {
+    stubCronParser(t, notFound('cron-parser'));
+    assert.throws(
+      () => new Scheduler().add({ schedule: '0 7 * * *', action: 'test' }),
+      (err) => {
+        assert.match(err.message, /needs the optional `cron-parser` package/);
+        assert.doesNotMatch(err.message, /Cannot parse/);
+        assert.equal(err.cause.code, 'MODULE_NOT_FOUND');
+        return true;
+      }
+    );
+  });
+
+  it('does not report a broken install or wrong version as a bad schedule', (t) => {
+    let load = notFound('luxon');
+    stubCronParser(t, () => load());
+    const add = () => new Scheduler().add({ schedule: '0 7 * * *', action: 'test' });
+    assert.throws(add, { message: "Cannot find module 'luxon'" });
+    load = () => ({});
+    assert.throws(add, /Unsupported `cron-parser` version/);
   });
 
   it('start runs due jobs', async () => {

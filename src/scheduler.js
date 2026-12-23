@@ -35,7 +35,7 @@ class Scheduler {
   /**
    * @param {SchedulerOptions} [options={}]
    * @when you need to fire agent turns on a schedule — cron expressions or relative intervals — driven by a periodic tick
-   * @fails an errored job routes to the onError handler and never crashes the tick loop; a malformed cron/interval is rejected when the job is added.
+   * @fails an errored job routes to the onError handler and never crashes the tick loop; a malformed cron/interval, or a cron schedule without the optional cron-parser package, is rejected when the job is added.
    * @example
    *   const sched = new Scheduler({ interval: 60000 });
    *   sched.add({ id: 'poll', cron: '0 * * * *', run });
@@ -140,6 +140,8 @@ class Scheduler {
    * @param {string} schedule - Relative ('5s','30m','2h','1d') or cron expression.
    * @returns {Date} The next run time.
    * @throws {Error} `[Scheduler] Cannot parse schedule` — when format is not recognized.
+   * @throws {Error} `[Scheduler] Cron schedule ... needs the optional \`cron-parser\` package` — cron schedule, package not installed.
+   * @throws {Error} `[Scheduler] Unsupported \`cron-parser\` version` — installed package lacks the v5 API.
    * @private
    */
   _parseSchedule(schedule) {
@@ -152,12 +154,23 @@ class Scheduler {
       const ms = units[unit];
       return new Date(Date.now() + Number(n) * ms);
     }
-    // Cron: try cron-parser
+    // Cron: cron-parser is an optionalDependency, so load it only when needed.
+    let CronExpressionParser;
     try {
-      const { parseExpression } = require('cron-parser');
-      return parseExpression(schedule).next().toDate();
-    } catch {
-      throw new Error(`[Scheduler] Cannot parse schedule: "${schedule}". Use relative (5s/30m/2h/1d) or cron expression.`);
+      ({ CronExpressionParser } = require('cron-parser'));
+    } catch (err) {
+      // Only cron-parser itself being absent; a broken install surfaces as-is.
+      const { code, message } = /** @type {NodeJS.ErrnoException} */ (err);
+      if (code !== 'MODULE_NOT_FOUND' || !message.includes("'cron-parser'")) throw err;
+      throw new Error(`[Scheduler] Cron schedule "${schedule}" needs the optional \`cron-parser\` package: npm install cron-parser@^5`, { cause: err });
+    }
+    if (typeof CronExpressionParser?.parse !== 'function') {
+      throw new Error('[Scheduler] Unsupported `cron-parser` version: CronExpressionParser.parse is missing (need ^5).');
+    }
+    try {
+      return CronExpressionParser.parse(schedule).next().toDate();
+    } catch (err) {
+      throw new Error(`[Scheduler] Cannot parse schedule: "${schedule}". Use relative (5s/30m/2h/1d) or cron expression.`, { cause: err });
     }
   }
 }

@@ -412,7 +412,7 @@
       "when": "you need to fire agent turns on a schedule — cron expressions or relative intervals — driven by a periodic tick",
       "import": "import { Scheduler } from 'bare-agent'",
       "signature": "new Scheduler(options?: SchedulerOptions)",
-      "fails": "an errored job routes to the onError handler and never crashes the tick loop; a malformed cron/interval is rejected when the job is added.",
+      "fails": "an errored job routes to the onError handler and never crashes the tick loop; a malformed cron/interval, or a cron schedule without the optional cron-parser package, is rejected when the job is added.",
       "example": "const sched = new Scheduler({ interval: 60000 });\nsched.add({ id: 'poll', cron: '0 * * * *', run });"
     },
     {

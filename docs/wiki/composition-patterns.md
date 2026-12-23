@@ -83,7 +83,7 @@ Guidance: start with specific cron jobs, and only collapse repeated ones into a 
 
 ## Cron expressions
 
-**Built in:** `Scheduler` natively supports cron (via the `cron-parser` peer dep) plus relative schedules (`5s`, `30m`, `2h`, `1d`) — `scheduler.add({type:'once'|'recurring', schedule, action})`, with `scheduler.start(handler)` wiring jobs to a Loop run (usage-guide.md:894-924).
+**Built in:** `Scheduler` natively supports cron (via the optional `cron-parser` dependency) plus relative schedules (`5s`, `30m`, `2h`, `1d`) — `scheduler.add({type:'once'|'recurring', schedule, action})`, with `scheduler.start(handler)` wiring jobs to a Loop run (usage-guide.md:894-924).
 
 **Not built in:** timezone handling, calendar-aware scheduling (skip holidays), job priorities — these are app-specific; wrap `scheduler.add()` with your own logic (usage-guide.md:926).
 

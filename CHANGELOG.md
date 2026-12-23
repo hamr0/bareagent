@@ -2,6 +2,21 @@
 
 All notable changes to bare-agent are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **`Scheduler` cron schedules work again with `cron-parser` 5.** v5 removed the `parseExpression` export, so every cron schedule was rejected as `Cannot parse schedule`. The scheduler now calls `CronExpressionParser.parse`. v4 is not supported.
+- **A missing `cron-parser` package is no longer reported as a bad schedule.** The error says the optional package is needed. A wrong major version and a broken install are reported as such too. A bad expression keeps the same message. Missing-package and bad-expression errors now carry the original error as `cause`.
+
+### Security
+
+- **`cron-parser` optionalDependency `^4.9.0` -> `^5.10.1`** (security update, PR #85).
+
+### Changed
+
+- **Cron expression handling differs between `cron-parser` 4.9.0 and 5.10.1.** Now rejected, previously accepted: a whitespace-only schedule (`" "`), which v4 ran every minute. Now accepted, previously rejected: `?` as a wildcard, `H` (a random value picked on each parse, so a recurring job moves every time it is rescheduled), `@annually`, `@minutely`, `@secondly`, `@weekdays`, `@weekends`. Next-run times matched for every other expression compared.
+
 ## [0.63.0] - 2026-12-02
 
 ### Added
