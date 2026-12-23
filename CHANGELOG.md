@@ -2,6 +2,22 @@
 
 All notable changes to bare-agent are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
+## [0.64.0] - 2026-12-23
+
+### Fixed
+
+- **A named pipe no longer hangs the shell file tools.** `shell_read`, `shell_write`, `shell_edit`, and `shell_grep` (FIFO root with `noFollowSymlinks`) could block forever on a FIFO, with no timeout, and each hung call held a libuv threadpool thread.
+- **A non-function `onError` no longer hides `Scheduler` warnings.** With e.g. `onError: 'x'`, a failed reschedule or job-file save was silent; it now goes to `console.warn`.
+- **A failed save no longer changes `Scheduler`'s in-memory job list.** `add()` kept a job it had thrown for (so a retry ran it twice), and `remove()` dropped a job that was still in the file.
+
+### Changed
+
+- **Behaviour change: `shell_read`, `shell_write` and `shell_edit` now refuse a pipe or socket** (`<tool>: refusing to open <path>: it is a pipe or socket, not a file`), including a pipe with a live peer, which used to work (also `/dev/stdin` or `/dev/stdout` when it is a pipe or socket). To read or write a pipe, use `shell_run` / `shell_exec`, which have a timeout. `shell_grep` throws this only for a pipe or socket root with `noFollowSymlinks: true`. Without that option it returns no hits, as before. Regular files and directories are unchanged.
+
+### Dependencies
+
+- **`semver` 7.7.4 -> 7.8.6 in the lockfile** (dev tree only). Clears a moderate ReDoS advisory (GHSA-rfgr-cjwv-66j6; `npm audit`: 0).
+
 ## [0.63.1] - 2026-12-23
 
 ### Fixed

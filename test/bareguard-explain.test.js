@@ -1,7 +1,7 @@
 'use strict';
 
 // wireGate + gate.explain: LOUD unset-area handling (filterTools warns once, canRead throws a ToolError),
-// byte-identical fallback to allows() without explain. Real-Gate tests skip until bareguard ships explain.
+// byte-identical fallback to allows() without explain. Real-Gate tests run on the devDependency floor (bareguard >=0.42.0 ships explain).
 
 const { describe, it, before, after, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');

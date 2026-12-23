@@ -174,11 +174,17 @@ function symlinkRefusalError(toolName, resolvedPath) {
 
 /**
  * ONE shared open path for every file-open site in this module (`shell_read`, `shell_write`,
- * `shell_edit`, and `shell_grep`'s root check + per-file reads). With `noFollowSymlinks` off this
- * is a plain `fs.open` — the caller's `flags` decide read/write/create semantics, byte-identical to
- * this module's pre-existing behavior. With it on, refuses to follow a symlink at the FINAL path
- * component (opt-in — never covers a symlinked PARENT directory; see the top-of-file CAVEAT for
- * bareguard's resolved-path containment side of that, upcoming but not yet published).
+ * `shell_edit`, and `shell_grep`'s root check + per-file reads). The caller's `flags` decide
+ * read/write/create semantics.
+ *
+ * PIPES AND SOCKETS are refused (thrown) whatever the options: opening or reading one can block
+ * forever, holding a libuv threadpool thread. The check runs before the open, so a refusal never
+ * disturbs the process on the other end; it follows symlinks unless `noFollowSymlinks` is on (then a
+ * link stays on the ELOOP refusal). A pipe swapped in between the check and the open can still block (known, accepted).
+ *
+ * With `noFollowSymlinks` on, refuses to follow a symlink at the FINAL path component (opt-in —
+ * never covers a symlinked PARENT directory; see the top-of-file CAVEAT for bareguard's
+ * resolved-path containment side of that, upcoming but not yet published).
  *
  * Two implementations when the flag is on, selected by whether the platform exposes `O_NOFOLLOW`
  * (present on linux/macOS, `undefined` on Windows):
@@ -202,6 +208,11 @@ function symlinkRefusalError(toolName, resolvedPath) {
  */
 async function openFile(toolName, resolvedPath, flags, mode, options = {}) {
   const { noFollowSymlinks = false, constants = fsConstants } = options;
+  // Stat errors are ignored: the open below reports ENOENT/EACCES/… itself.
+  const kind = await (noFollowSymlinks ? fs.lstat : fs.stat)(resolvedPath).catch(() => null);
+  if (kind && (kind.isFIFO() || kind.isSocket())) {
+    throw new Error(`${toolName}: refusing to open ${resolvedPath}: it is a pipe or socket, not a file`);
+  }
   if (!noFollowSymlinks) {
     return fs.open(resolvedPath, flags, mode);
   }
@@ -425,8 +436,8 @@ async function readEntry(rawPath, maxBytes, options = {}) {
     if (hitLimit) {
       // We only know we read cap+1+ bytes, not the real total (stat.size lied) — never invent a
       // "more bytes not shown" count for a size we don't actually know.
-      // Peek = the 1 byte past the cap that buf already holds. NO extra read: on a pipe/FIFO/tty/procfs a
-      // further read can block forever (FIFO with cap+1 bytes buffered and its writer still open).
+      // Peek = the 1 byte past the cap that buf already holds. NO extra read: on a size-unknown source
+      // (procfs, a device) a further read may block or fail.
       const peek = buf.subarray(cap);
       return decodeBytes(buf.subarray(0, cap), mode, true, peek).text + `\n\n[truncated at ${cap} bytes: file size unknown]`;
     }
@@ -1241,7 +1252,7 @@ function execCommand({ command, cwd, timeout, maxBuffer, env }) {
  *   `noFollowSymlinks:true` — pair `canRead` with `noFollowSymlinks:true`.
  *   `grepTimeoutMs` (default 5000): the OPERATOR's wall-clock ceiling on one `shell_grep` call (canRead walk included); a finite number > 0 and <= 2^31-1, else `ValidationError` (type only). The model's own `timeout` arg can only lower it, never raise it.
  *   `decode` (opt-in, `'utf8'` default => byte-identical to before; `'utf8-else-1252'`): for `shell_read`, `shell_grep` and `shell_edit`, a file whose bytes are valid UTF-8
- *   (BOM kept) decodes as UTF-8, otherwise the WHOLE file decodes as Windows-1252 (WHATWG table), per file per call. A `shell_read` cut at the byte cap peeks up to 3 bytes past it (never shown; known-size files only, a pipe/procfs read never reads past the cap) to decide UTF-8 vs 1252, and a UTF-8 file drops the
+ *   (BOM kept) decodes as UTF-8, otherwise the WHOLE file decodes as Windows-1252 (WHATWG table), per file per call. A `shell_read` cut at the byte cap peeks up to 3 bytes past it (never shown; known-size files only, a size-unknown procfs/device read never reads past the cap) to decide UTF-8 vs 1252, and a UTF-8 file drops the
  *   trailing incomplete sequence, so a cut mid-letter is not mistaken for 1252 and a 1252 letter at the cut is kept. `shell_edit` writes a 1252 file back in 1252 and THROWS (naming the code point only,
  *   file unchanged) on a character 1252 cannot hold; its size cap counts the encoded bytes. `shell_write` is unchanged (always UTF-8, so rewriting a 1252 file whole converts it).
  *   Operator-only: a model-supplied `decode` arg is ignored (the grep worker only ever gets the operator's mode). Any other value throws `ValidationError` at creation (type only).

@@ -102,7 +102,7 @@ The circuit breaker tracks failures per key. After `threshold` failures, calls a
 
 **Handler errors:** If a handler passed to `start()` throws, the error is passed to `onError(err, job)` if configured. The tick loop continues — handler errors never crash the scheduler.
 
-**Reschedule and save errors:** A recurring job that cannot be rescheduled gets `status: 'failed'` and never runs again (`remove()` it and `add()` it again). A job-file save error leaves the file stale. Both go to `onError`, or to `console.warn` when none is set.
+**Reschedule and save errors:** A recurring job that cannot be rescheduled gets `status: 'failed'` and never runs again (`remove()` it and `add()` it again). A job-file save error leaves the file stale. Both go to `onError`, or to `console.warn` when none is set. A save error in `add()` or `remove()` is thrown to the caller instead, and the in-memory job list is unchanged.
 
 ## Checkpoint
 
@@ -187,6 +187,12 @@ The circuit breaker tracks failures per key. After `threshold` failures, calls a
 |-------|------|-----|
 | `[OllamaProvider] HTTP NNN` / `[OllamaProvider] <api message>` | Ollama returned a 4xx/5xx response | Check that Ollama is running and the model is pulled |
 | `[OllamaProvider] Invalid JSON response` | Response body is not valid JSON | Check Ollama is responding correctly. Includes first 200 chars of the response |
+
+## ShellTools
+
+| Error | When | Fix |
+|-------|------|-----|
+| `<tool>: refusing to open <path>: it is a pipe or socket, not a file` | `shell_read`, `shell_write`, `shell_edit` or `shell_grep` (pipe root, with `noFollowSymlinks`) was pointed at a FIFO or socket | Use `shell_run` / `shell_exec`, which have a timeout |
 
 ## SQLiteStore
 

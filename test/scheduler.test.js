@@ -2,7 +2,7 @@
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtempSync, rmSync, readFileSync } = require('node:fs');
+const { mkdtempSync, mkdirSync, rmSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
 const Module = require('node:module');
@@ -40,6 +40,45 @@ describe('Scheduler', () => {
     const id = sched.add({ schedule: '1h', action: 'test' });
     sched.remove(id);
     assert.equal(sched.list().length, 0);
+  });
+
+  // A missing parent folder makes the save fail for any user (chmod would not stop root).
+  it('a failed add leaves no job behind, so it never runs', async (t) => {
+    const sched = new Scheduler({ file: join(dir, 'missing', 'jobs.json'), interval: 20 });
+    t.after(() => sched.stop());
+    assert.throws(() => sched.add({ schedule: '0s', action: 'x' }), { code: 'ENOENT' });
+    assert.deepEqual(sched.list(), []);
+
+    let runs = 0;
+    sched.start(() => { runs++; });
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(runs, 0);
+  });
+
+  it('a retry after a failed add yields exactly one job', () => {
+    const file = join(dir, 'missing', 'jobs.json');
+    const sched = new Scheduler({ file });
+    assert.throws(() => sched.add({ schedule: '1h', action: 'x' }), { code: 'ENOENT' });
+    mkdirSync(join(dir, 'missing'));
+    const id = sched.add({ schedule: '1h', action: 'x' });
+    assert.deepEqual(sched.list().map(j => j.id), [id]);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).map(j => j.id), [id]);
+  });
+
+  it('a failed remove keeps the job, and a later remove works', () => {
+    const folder = join(dir, 'sub');
+    mkdirSync(folder);
+    const file = join(folder, 'jobs.json');
+    const sched = new Scheduler({ file });
+    const id = sched.add({ schedule: '1h', action: 'x' });
+    rmSync(folder, { recursive: true });
+    assert.throws(() => sched.remove(id), { code: 'ENOENT' });
+    assert.deepEqual(sched.list().map(j => j.id), [id]);
+
+    mkdirSync(folder);
+    sched.remove(id);
+    assert.deepEqual(sched.list(), []);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), []);
   });
 
   it('parses relative schedule: seconds', () => {
@@ -360,6 +399,29 @@ describe('Scheduler', () => {
     await waitFor(() => calls === 1);
     // An unhandled rejection would fail this test once the event loop turns.
     await new Promise(r => setTimeout(r, 50));
+  });
+
+  it('a synchronously throwing onError does not escape the tick', async (t) => {
+    let calls = 0;
+    const sched = new Scheduler({ interval: 20, onError: () => { calls++; throw new Error('onError broke'); } });
+    t.after(() => sched.stop());
+    sched.add({ schedule: '0s', action: 'x' });
+    sched.start(() => { throw new Error('handler broke'); });
+    await waitFor(() => calls === 1);
+    // A throw escaping the tick is an unhandled rejection, which fails this test once the event loop turns.
+    await new Promise(r => setTimeout(r, 50));
+  });
+
+  it('warns about a failed reschedule when onError is not a function', async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const sched = new Scheduler({ interval: 20, onError: /** @type {any} */ ('x') });
+    t.after(() => sched.stop());
+    addUnschedulable(sched);
+    sched.start(() => {});
+    await waitFor(() => sched.list()[0].status === 'failed');
+
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(warn.mock.calls[0].arguments[0], /Job 1 failed and will not run again/);
   });
 
   it('overlap prevention skips job still running on next tick', async () => {
