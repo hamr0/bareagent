@@ -310,12 +310,7 @@ const WIN1252_HIGH = [
 ].map((c) => String.fromCodePoint(c));
 /** @type {Map<number, number>} code point -> byte, for the 0x80-0x9F block only (everything else is identity). */
 const WIN1252_REVERSE = new Map(WIN1252_HIGH.map((ch, i) => [/** @type {number} */ (ch.codePointAt(0)), 0x80 + i]));
-// Built on first use, never at module load: a Node built without ICU throws ERR_NO_ICU for `fatal`.
-// Get a decoder OUTSIDE any try that means "not UTF-8", or that error would read as "it is 1252".
-const newUtf8Strict = () => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-/** @type {ReturnType<typeof newUtf8Strict>|undefined} */
-let utf8StrictCache;
-const utf8Strict = () => (utf8StrictCache ??= newUtf8Strict());
+const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const DECODE_MODES = ['utf8', 'utf8-else-1252'];
 
 /**
@@ -328,7 +323,6 @@ function normalizeDecode(decode) {
   if (typeof decode !== 'string' || !DECODE_MODES.includes(decode)) {
     throw new ValidationError(`createShellTools: decode must be 'utf8' or 'utf8-else-1252' (got ${typeName(decode)})`);
   }
-  if (decode === 'utf8-else-1252') utf8Strict(); // an unsupported Node fails at createShellTools()
   return /** @type {'utf8'|'utf8-else-1252'} */ (decode);
 }
 
@@ -365,14 +359,12 @@ function decodeBytes(buf, mode, truncated = false, peek = Buffer.alloc(0)) {
     // The byte at the cut may be a UTF-8 lead OR a 1252 letter. Decide on cap bytes + up to 3 peeked bytes
     // (never shown): stream mode tolerates an incomplete sequence only where the input runs out.
     let utf8 = true;
-    const streaming = newUtf8Strict(); // own instance: stream mode keeps state between calls
-    try { streaming.decode(Buffer.concat([buf, peek]), { stream: true }); } catch { utf8 = false; }
+    try { new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat([buf, peek]), { stream: true }); } catch { utf8 = false; }
     if (utf8) return { text: dropPartialUtf8Tail(buf).toString('utf8'), enc: 'utf8' };
     return { text: decode1252(buf), enc: '1252' };
   }
-  const strict = utf8Strict();
   try {
-    strict.decode(buf);
+    UTF8_STRICT.decode(buf);
     return { text: buf.toString('utf8'), enc: 'utf8' };
   } catch {
     return { text: decode1252(buf), enc: '1252' };

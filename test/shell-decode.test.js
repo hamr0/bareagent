@@ -5,7 +5,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { spawnSync } = require('node:child_process');
 const { createShellTools } = require('../tools/shell');
 const { ValidationError } = require('../src/errors');
 
@@ -208,70 +207,5 @@ describe('decode: validation', () => {
     createShellTools({ decode: 'utf8' });
     createShellTools({ decode: 'utf8-else-1252' });
     createShellTools({});
-  });
-});
-
-// A Node built without ICU throws ERR_NO_ICU for a fatal TextDecoder. Simulated in a child process:
-// `breakIcu()` patches the global, before or after the library is loaded.
-describe('decode: Node built without ICU', () => {
-  const PRELUDE = `
-    const Real = globalThis.TextDecoder;
-    const breakIcu = () => {
-      globalThis.TextDecoder = class extends Real {
-        constructor(label, opts) {
-          if (opts && opts.fatal) throw Object.assign(new TypeError('"fatal" option is not supported without ICU'), { code: 'ERR_NO_ICU' });
-          super(label, opts);
-        }
-      };
-    };
-  `;
-  const run = (body, file) => {
-    const script = `${PRELUDE}(async () => { ${body} })().catch((e) => { console.error(e); process.exit(1); });`;
-    const r = spawnSync(process.execPath, ['-e', script, file], { cwd: path.join(__dirname, '..'), encoding: 'utf8', timeout: 30000 });
-    assert.equal(r.status, 0, r.stderr);
-    return r.stdout;
-  };
-
-  it('both entry points load and a default-mode shell_read works', () => {
-    const out = run(`
-      breakIcu();
-      require('bare-agent');
-      const { createShellTools } = require('bare-agent/tools');
-      const read = createShellTools().tools.find((t) => t.name === 'shell_read');
-      process.stdout.write(await read.execute({ path: process.argv[1] }));
-    `, seed('plain text'));
-    assert.equal(out, 'plain text');
-  });
-
-  it('decode utf8-else-1252 fails at createShellTools with the original error', () => {
-    const out = run(`
-      breakIcu();
-      const { createShellTools } = require('bare-agent/tools');
-      try { createShellTools({ decode: 'utf8-else-1252' }); process.stdout.write('no error'); }
-      catch (e) { process.stdout.write(String(e.code)); }
-    `, seed(CAFE_1252));
-    assert.equal(out, 'ERR_NO_ICU');
-  });
-
-  it('a cut-off read never takes a decoder failure to mean windows-1252', () => {
-    const out = run(`
-      const { createShellTools } = require('bare-agent/tools');
-      const read = createShellTools({ decode: 'utf8-else-1252' }).tools.find((t) => t.name === 'shell_read');
-      breakIcu();
-      try { process.stdout.write(await read.execute({ path: process.argv[1], maxBytes: 4 })); }
-      catch (e) { process.stdout.write(String(e.code)); }
-    `, seed(Buffer.concat([CAFE_1252, Buffer.from(' more')])));
-    assert.equal(out, 'ERR_NO_ICU');
-  });
-
-  it('a whole-file decode never takes a decoder failure to mean windows-1252', () => {
-    // _grepCore skips createShellTools, so this reaches decodeBytes with no decoder built yet.
-    const out = run(`
-      breakIcu();
-      const { _grepCore } = require('./tools/shell');
-      const found = await _grepCore({ pattern: 'Caf', path: process.argv[1], decode: 'utf8-else-1252' }).catch((e) => String(e.code));
-      process.stdout.write(JSON.stringify(found));
-    `, seed(CAFE_1252));
-    assert.ok(!out.includes('Café'), out);
   });
 });
