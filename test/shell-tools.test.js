@@ -1152,22 +1152,16 @@ describe('createShellTools', () => {
     };
 
     // The call runs in a CHILD with a kill deadline: a hang fails the test, and the blocked threadpool
-    // thread dies with the child. `swapRace` makes fs.stat report a regular file, so the pre-open check
-    // passes and only O_NONBLOCK stands between the call and a hang.
-    function run(name, args, { opts = {}, swapRace = false } = {}) {
+    // thread dies with the child.
+    function run(name, args, { opts = {} } = {}) {
       const script = `
-        const fsp = require('node:fs/promises');
-        if (${swapRace}) {
-          const realStat = fsp.stat;
-          fsp.stat = () => realStat(__filename_);
-        }
         const { createShellTools } = require(${JSON.stringify(SHELL)});
         const tool = createShellTools(${JSON.stringify(opts)}).tools.find((t) => t.name === ${JSON.stringify(name)});
         tool.execute(${JSON.stringify(args)}).then(
           (result) => ({ ok: true, result }),
           (e) => ({ ok: false, message: e.message, code: e.code }),
         ).then((o) => process.stdout.write(JSON.stringify(o), () => process.exit(0)));
-      `.replace('__filename_', JSON.stringify(SHELL));
+      `;
       return new Promise((resolve, reject) => {
         const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'inherit'] });
         let out = '';
@@ -1245,18 +1239,6 @@ describe('createShellTools', () => {
       } finally {
         await new Promise((resolve) => server.close(resolve));
       }
-    });
-
-    it('O_NONBLOCK backstop: a FIFO that gets past the check still does not hang', async () => {
-      const f = mkfifo();
-      const swap = { swapRace: true };
-      const [read, write] = await Promise.all([
-        run('shell_read', { path: f }, swap),
-        run('shell_write', { path: f, content: 'x' }, swap),
-      ]);
-      assert.deepEqual(read, { ok: true, result: '' });
-      assert.equal(write.code, 'ENXIO');
-      assertStillFifo(f);
     });
   });
 

@@ -8,11 +8,11 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 
 - **A named pipe no longer hangs the shell file tools.** `shell_read`, `shell_write`, `shell_edit`, and `shell_grep` (FIFO root with `noFollowSymlinks`) could block forever on a FIFO, with no timeout, and each hung call held a libuv threadpool thread.
 - **A non-function `onError` no longer hides `Scheduler` warnings.** With e.g. `onError: 'x'`, a failed reschedule or job-file save was silent; it now goes to `console.warn`.
-- **A failed save no longer changes `Scheduler` jobs.** `add()` kept a job it had thrown for (so a retry ran it twice), and `remove()` dropped a job that was still in the file.
+- **A failed save no longer changes `Scheduler`'s in-memory job list.** `add()` kept a job it had thrown for (so a retry ran it twice), and `remove()` dropped a job that was still in the file.
 
 ### Changed
 
-- **Behaviour change: the shell file tools now refuse a pipe or socket** (`<tool>: refusing to open <path>: it is a pipe or socket, not a file`), including a pipe with a live peer, which used to work (also `/dev/stdin` when stdin is a pipe or socket). To read or write a pipe, use `shell_run` / `shell_exec`, which have a timeout. Every open also adds `O_NONBLOCK`, so a device with no data ready (e.g. `/dev/tty` with no input) now fails with `EAGAIN` instead of waiting. Regular files and directories are unchanged.
+- **Behaviour change: the shell file tools now refuse a pipe or socket** (`<tool>: refusing to open <path>: it is a pipe or socket, not a file`), including a pipe with a live peer, which used to work (also `/dev/stdin` or `/dev/stdout` when it is a pipe or socket). To read or write a pipe, use `shell_run` / `shell_exec`, which have a timeout. Regular files and directories are unchanged.
 
 ### Dependencies
 

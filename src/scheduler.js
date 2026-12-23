@@ -80,7 +80,7 @@ class Scheduler {
   }
 
   /**
-   * Add a job. A failed save throws and changes nothing.
+   * Add a job. A failed save throws and leaves the in-memory job list unchanged.
    * @param {{ type?: string, schedule: string, action: * }} job
    */
   add(job) {
@@ -102,7 +102,7 @@ class Scheduler {
   }
 
   /**
-   * Remove a job. A failed save throws and changes nothing.
+   * Remove a job. A failed save throws and leaves the in-memory job list unchanged.
    * @param {number} jobId
    */
   remove(jobId) {

@@ -161,7 +161,7 @@ new Scheduler({
 - **`add(job) -> jobId`** — Job: `{ type: 'once'|'recurring', schedule: '2h'|'0 7 * * 1-5', action: string }`
 - **`remove(jobId) -> void`**
 - **`list() -> [jobs]`** (copies)
-- `add` and `remove`: if the jobs file cannot be saved, they throw and change nothing
+- `add` and `remove`: if the jobs file cannot be saved, they throw and leave the in-memory job list unchanged
 - **`start(handler) -> void`** — handler: `async (job) => {}`
 - Job `status`: `'active'`, `'done'`, or `'failed'` (a recurring job that could not be rescheduled; it never runs again, so remove and re-add it)
 - **`stop() -> void`** (idempotent)

@@ -180,9 +180,7 @@ function symlinkRefusalError(toolName, resolvedPath) {
  * PIPES AND SOCKETS are refused (thrown) whatever the options: opening or reading one can block
  * forever, holding a libuv threadpool thread. The check runs before the open, so a refusal never
  * disturbs the process on the other end; it follows symlinks unless `noFollowSymlinks` is on (then a
- * link stays on the ELOOP refusal). Every open also adds `O_NONBLOCK` (absent on Windows) as the
- * backstop for a pipe swapped in between the check and the open: the call returns or errors instead
- * of hanging. It has no effect on regular files.
+ * link stays on the ELOOP refusal). A pipe swapped in between the check and the open can still block (known, accepted).
  *
  * With `noFollowSymlinks` on, refuses to follow a symlink at the FINAL path component (opt-in —
  * never covers a symlinked PARENT directory; see the top-of-file CAVEAT for bareguard's
@@ -215,14 +213,13 @@ async function openFile(toolName, resolvedPath, flags, mode, options = {}) {
   if (kind && (kind.isFIFO() || kind.isSocket())) {
     throw new Error(`${toolName}: refusing to open ${resolvedPath}: it is a pipe or socket, not a file`);
   }
-  const openFlags = flags | (fsConstants.O_NONBLOCK || 0);
   if (!noFollowSymlinks) {
-    return fs.open(resolvedPath, openFlags, mode);
+    return fs.open(resolvedPath, flags, mode);
   }
   const oNoFollow = constants.O_NOFOLLOW;
   if (typeof oNoFollow === 'number') {
     try {
-      return await fs.open(resolvedPath, openFlags | oNoFollow, mode);
+      return await fs.open(resolvedPath, flags | oNoFollow, mode);
     } catch (/** @type {any} */ err) {
       if (err && err.code === 'ELOOP') throw symlinkRefusalError(toolName, resolvedPath);
       throw err;
@@ -236,7 +233,7 @@ async function openFile(toolName, resolvedPath, flags, mode, options = {}) {
     if (err && err.code !== 'ENOENT') throw err;
   }
   if (lst && lst.isSymbolicLink()) throw symlinkRefusalError(toolName, resolvedPath);
-  return fs.open(resolvedPath, openFlags, mode);
+  return fs.open(resolvedPath, flags, mode);
 }
 
 /**
