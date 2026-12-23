@@ -82,52 +82,42 @@ describe('decode: shell_read', () => {
   });
 
   it('size-unknown (hitLimit) path: 1252 letter kept, UTF-8 half letter dropped, read stays bounded', { skip: process.platform !== 'linux' }, async () => {
-    const { execFileSync } = require('node:child_process');
-    const fifo = (bytes) => {
-      const f = path.join(root, `fifo${n++}`);
-      execFileSync('mkfifo', [f]);
-      const w = fs.openSync(f, 'r+'); // keeps a writer open so the read side never blocks
-      fs.writeSync(w, bytes);
-      return { f, w };
+    const { spawn } = require('node:child_process');
+    // /proc/<pid>/comm reports size 0 but has content we control: a shell renames itself, then waits.
+    const comm = async (octal) => {
+      const child = spawn('sh', ['-c', `printf '${octal}' > /proc/$$/comm; echo ok; read x`], { stdio: ['pipe', 'pipe', 'ignore'] });
+      await new Promise((resolve, reject) => { child.stdout.once('data', resolve); child.once('error', reject); });
+      return { f: `/proc/${child.pid}/comm`, child };
     };
     const t = tools(MODE);
-    const a = fifo(Buffer.from([0x43, 0x61, 0x66, 0xE9, 0x20, 0x6D, 0x6F, 0x72, 0x65]));
-    assert.equal(await t.shell_read.execute({ path: a.f, maxBytes: 4 }), 'Café\n\n[truncated at 4 bytes: file size unknown]');
-    fs.closeSync(a.w);
-    const b = fifo(Buffer.from('abcéZZ', 'utf8'));
-    assert.equal(await t.shell_read.execute({ path: b.f, maxBytes: 4 }), 'abc\n\n[truncated at 4 bytes: file size unknown]');
-    fs.closeSync(b.w);
+    const a = await comm('Caf\\351 more');
+    const b = await comm('abc\\303\\251ZZ');
+    try {
+      assert.equal(fs.statSync(a.f).size, 0);
+      assert.equal(await t.shell_read.execute({ path: a.f, maxBytes: 4 }), 'Café\n\n[truncated at 4 bytes: file size unknown]');
+      assert.equal(await t.shell_read.execute({ path: b.f, maxBytes: 4 }), 'abc\n\n[truncated at 4 bytes: file size unknown]');
+    } finally {
+      a.child.kill('SIGKILL');
+      b.child.kill('SIGKILL');
+    }
     // unbounded source: must return promptly with cap NULs
     assert.equal(await t.shell_read.execute({ path: '/dev/zero', maxBytes: 8 }), '\0'.repeat(8) + '\n\n[truncated at 8 bytes: file size unknown]');
   });
 
-  it('REGRESSION: FIFO with exactly cap+1 bytes and its writer still open returns promptly (no extra read past the cap)', { skip: process.platform !== 'linux' }, async () => {
-    const { execFileSync, spawn } = require('node:child_process');
-    const f = path.join(root, `fifo${n++}`);
-    execFileSync('mkfifo', [f]);
-    // Child writer: writes cap+1 = 5 bytes, then keeps the FIFO open (sleeps) so the reader never sees EOF.
-    const writer = spawn(process.execPath, ['-e',
-      `const fs=require('fs');const w=fs.openSync(process.argv[1],'w');fs.writeSync(w,Buffer.from('abcde'));setTimeout(()=>{},60000)`, f],
-      { stdio: 'ignore' });
-    try {
-      // The read runs in a CHILD process so a hang fails the test (deadline) and the blocked threadpool
-      // read dies with the child instead of keeping this process alive.
-      const reader = spawn(process.execPath, ['-e',
-        `const {createShellTools}=require(${JSON.stringify(require.resolve('../tools/shell'))});
-         const t=createShellTools({decode:'utf8-else-1252'}).tools.find(x=>x.name==='shell_read');
-         t.execute({path:process.argv[1],maxBytes:4}).then(r=>{process.stdout.write(r);process.exit(0)})`, f],
-        { stdio: ['ignore', 'pipe', 'ignore'] });
-      let out = '';
-      reader.stdout.on('data', (d) => { out += d; });
-      const code = await new Promise((resolve) => {
-        const timer = setTimeout(() => { reader.kill('SIGKILL'); resolve('timeout'); }, 10000);
-        reader.on('exit', (c) => { clearTimeout(timer); resolve(c); });
-      });
-      assert.equal(code, 0, 'decode-mode read of a cap+1-byte FIFO hung');
-      assert.equal(out, 'abcd\n\n[truncated at 4 bytes: file size unknown]');
-    } finally {
-      writer.kill('SIGKILL');
-    }
+  it('REGRESSION: a size-unknown read never reads past cap+1 bytes (no extra peek read)', { skip: process.platform !== 'linux' }, async (t) => {
+    // On some sources a further read blocks or fails, so count what is asked of the handle.
+    const fsp = require('node:fs/promises');
+    const realOpen = fsp.open;
+    const reads = [];
+    t.mock.method(fsp, 'open', async (...args) => {
+      const fh = await realOpen(...args);
+      const read = fh.read.bind(fh);
+      fh.read = (...r) => { reads.push(r[2]); return read(...r); };
+      return fh;
+    });
+    const out = await tools(MODE).shell_read.execute({ path: '/dev/zero', maxBytes: 4 });
+    assert.equal(out, '\0\0\0\0\n\n[truncated at 4 bytes: file size unknown]');
+    assert.deepEqual(reads, [5]);
   });
 
   it('operator-set decode is not flipped back by a model-supplied decode:"utf8"', async () => {

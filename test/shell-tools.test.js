@@ -1131,6 +1131,135 @@ describe('createShellTools', () => {
     });
   });
 
+  describe('pipes and sockets are refused, never hang', { skip: process.platform === 'win32', concurrency: true }, () => {
+    const net = require('node:net');
+    const { execFileSync, spawn } = require('node:child_process');
+    const DIR = path.join(TMP, 'pipes');
+    const SHELL = require.resolve('../tools/shell');
+    const REFUSAL = (tool, p) => `${tool}: refusing to open ${p}: it is a pipe or socket, not a file`;
+    let n = 0;
+    const fresh = () => path.join(DIR, `p${n++}`);
+    const mkfifo = () => {
+      const f = fresh();
+      execFileSync('mkfifo', [f]);
+      return f;
+    };
+    // A live writer with bytes already buffered (O_RDWR on a FIFO never blocks).
+    const withWriter = (f) => {
+      const w = fs.openSync(f, 'r+');
+      fs.writeSync(w, 'abc');
+      return w;
+    };
+
+    // The call runs in a CHILD with a kill deadline: a hang fails the test, and the blocked threadpool
+    // thread dies with the child. `swapRace` makes fs.stat report a regular file, so the pre-open check
+    // passes and only O_NONBLOCK stands between the call and a hang.
+    function run(name, args, { opts = {}, swapRace = false } = {}) {
+      const script = `
+        const fsp = require('node:fs/promises');
+        if (${swapRace}) {
+          const realStat = fsp.stat;
+          fsp.stat = () => realStat(__filename_);
+        }
+        const { createShellTools } = require(${JSON.stringify(SHELL)});
+        const tool = createShellTools(${JSON.stringify(opts)}).tools.find((t) => t.name === ${JSON.stringify(name)});
+        tool.execute(${JSON.stringify(args)}).then(
+          (result) => ({ ok: true, result }),
+          (e) => ({ ok: false, message: e.message, code: e.code }),
+        ).then((o) => process.stdout.write(JSON.stringify(o), () => process.exit(0)));
+      `.replace('__filename_', JSON.stringify(SHELL));
+      return new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'inherit'] });
+        let out = '';
+        child.stdout.on('data', (d) => { out += d; });
+        const timer = setTimeout(() => child.kill('SIGKILL'), 20000);
+        child.on('close', (code) => {
+          clearTimeout(timer);
+          if (code !== 0) reject(new Error(`${name} hung or crashed (exit ${code})`));
+          else resolve(JSON.parse(out));
+        });
+      });
+    }
+
+    const assertRefused = (r, tool, p) => assert.deepEqual(r, { ok: false, message: REFUSAL(tool, p) });
+    const assertStillFifo = (f) => assert.ok(fs.lstatSync(f).isFIFO(), 'the FIFO was replaced');
+
+    before(() => fs.mkdirSync(DIR, { recursive: true }));
+
+    it('shell_read, no writer', async () => {
+      const f = mkfifo();
+      assertRefused(await run('shell_read', { path: f }), 'shell_read', f);
+    });
+
+    it('shell_read, live writer: refused and the buffered bytes stay unread', async () => {
+      const f = mkfifo();
+      const w = withWriter(f);
+      const r = fs.openSync(f, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+      try {
+        assertRefused(await run('shell_read', { path: f }), 'shell_read', f);
+        const buf = Buffer.alloc(8);
+        assert.equal(buf.subarray(0, fs.readSync(r, buf)).toString(), 'abc');
+      } finally {
+        fs.closeSync(r);
+        fs.closeSync(w);
+      }
+    });
+
+    it('shell_edit, no writer: refused and the FIFO stays', async () => {
+      const f = mkfifo();
+      assertRefused(await run('shell_edit', { path: f, oldText: 'a', newText: 'b' }), 'shell_edit', f);
+      assertStillFifo(f);
+    });
+
+    it('shell_write, no reader: refused and the FIFO stays', async () => {
+      const f = mkfifo();
+      assertRefused(await run('shell_write', { path: f, content: 'x' }), 'shell_write', f);
+      assertStillFifo(f);
+    });
+
+    it('shell_grep, FIFO root with noFollowSymlinks', async () => {
+      const f = mkfifo();
+      const r = await run('shell_grep', { pattern: 'x', path: f }, { opts: { noFollowSymlinks: true } });
+      assertRefused(r, 'shell_grep', f);
+    });
+
+    it('a symlink to a FIFO: ELOOP with noFollowSymlinks on, the pipe refusal with it off', async () => {
+      const f = mkfifo();
+      const link = fresh();
+      fs.symlinkSync(f, link);
+      const [on, off] = await Promise.all([
+        run('shell_read', { path: link }, { opts: { noFollowSymlinks: true } }),
+        run('shell_read', { path: link }),
+      ]);
+      assert.equal(on.code, 'ELOOP');
+      assert.match(on.message, /refusing to follow symlink/);
+      assertRefused(off, 'shell_read', link);
+    });
+
+    it('a unix socket is refused', async () => {
+      const sock = fresh();
+      const server = net.createServer();
+      await new Promise((resolve) => server.listen(sock, resolve));
+      try {
+        assertRefused(await run('shell_read', { path: sock }), 'shell_read', sock);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+
+    it('O_NONBLOCK backstop: a FIFO that gets past the check still does not hang', async () => {
+      const f = mkfifo();
+      const swap = { swapRace: true };
+      const [read, write] = await Promise.all([
+        run('shell_read', { path: f }, swap),
+        run('shell_write', { path: f, content: 'x' }, swap),
+      ]);
+      assert.deepEqual(read, { ok: true, result: '' });
+      assert.equal(write.code, 'ENXIO');
+      assertStillFifo(f);
+    });
+  });
+
   describe('resolveToolPath', () => {
     it('resolves a relative path against process.cwd()', () => {
       const r = resolveToolPath('some-relative-file.txt');

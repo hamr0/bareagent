@@ -188,6 +188,12 @@ The circuit breaker tracks failures per key. After `threshold` failures, calls a
 | `[OllamaProvider] HTTP NNN` / `[OllamaProvider] <api message>` | Ollama returned a 4xx/5xx response | Check that Ollama is running and the model is pulled |
 | `[OllamaProvider] Invalid JSON response` | Response body is not valid JSON | Check Ollama is responding correctly. Includes first 200 chars of the response |
 
+## ShellTools
+
+| Error | When | Fix |
+|-------|------|-----|
+| `<tool>: refusing to open <path>: it is a pipe or socket, not a file` | `shell_read`, `shell_write`, `shell_edit` or `shell_grep` (pipe root, with `noFollowSymlinks`) was pointed at a FIFO or socket | Use `shell_run` / `shell_exec`, which have a timeout |
+
 ## SQLiteStore
 
 | Error | When | Fix |
