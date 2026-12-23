@@ -2,7 +2,7 @@
 
 All notable changes to bare-agent are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.64.0] - 2026-12-23
 
 ### Fixed
 
@@ -12,7 +12,7 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 
 ### Changed
 
-- **Behaviour change: the shell file tools now refuse a pipe or socket** (`<tool>: refusing to open <path>: it is a pipe or socket, not a file`), including a pipe with a live peer, which used to work (also `/dev/stdin` or `/dev/stdout` when it is a pipe or socket). To read or write a pipe, use `shell_run` / `shell_exec`, which have a timeout. Regular files and directories are unchanged.
+- **Behaviour change: `shell_read`, `shell_write` and `shell_edit` now refuse a pipe or socket** (`<tool>: refusing to open <path>: it is a pipe or socket, not a file`), including a pipe with a live peer, which used to work (also `/dev/stdin` or `/dev/stdout` when it is a pipe or socket). To read or write a pipe, use `shell_run` / `shell_exec`, which have a timeout. `shell_grep` throws this only for a pipe or socket root with `noFollowSymlinks: true`. Without that option it returns no hits, as before. Regular files and directories are unchanged.
 
 ### Dependencies
 
