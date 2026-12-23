@@ -102,7 +102,7 @@ The circuit breaker tracks failures per key. After `threshold` failures, calls a
 
 **Handler errors:** If a handler passed to `start()` throws, the error is passed to `onError(err, job)` if configured. The tick loop continues — handler errors never crash the scheduler.
 
-**Reschedule and save errors:** A recurring job that cannot be rescheduled gets `status: 'failed'` and never runs again (`remove()` it and `add()` it again). A job-file save error leaves the file stale. Both go to `onError`, or to `console.warn` when none is set.
+**Reschedule and save errors:** A recurring job that cannot be rescheduled gets `status: 'failed'` and never runs again (`remove()` it and `add()` it again). A job-file save error leaves the file stale. Both go to `onError`, or to `console.warn` when none is set. A save error in `add()` or `remove()` is thrown to the caller instead, and the in-memory job list is unchanged.
 
 ## Checkpoint
 
