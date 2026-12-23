@@ -65,11 +65,16 @@ class Scheduler {
    * Hand an error to onError. Neither a throw nor a rejection from it may escape the tick.
    * @param {unknown} err
    * @param {Job} job
+   * @param {string} [warning] - `console.warn`ed with the error message when there is no onError.
    * @private
    */
-  _report(err, job) {
+  _report(err, job, warning) {
+    if (!this.onError) {
+      if (warning) console.warn(`[Scheduler] ${warning}: ${/** @type {Error} */ (err).message}`);
+      return;
+    }
     try {
-      Promise.resolve(this.onError?.(err, job)).catch(() => {});
+      Promise.resolve(this.onError(err, job)).catch(() => {});
     } catch { /* swallow onError throws */ }
   }
 
@@ -111,7 +116,8 @@ class Scheduler {
    *   The tick loop continues to the next job — handler errors never crash the scheduler.
    * - If a recurring job cannot be rescheduled, its `status` becomes `'failed'` and it never
    *   runs again (remove it and add it again). The error goes to `onError`, or to `console.warn`.
-   * - If saving the job file fails, the error goes to `onError` and the loop continues.
+   * - If saving the job file fails, the error goes to `onError`, or to `console.warn` (the file
+   *   is stale, so a job may run again after a restart). The loop continues.
    * - A throwing or rejecting `onError` is ignored.
    *
    * @param {(job: object) => Promise<void>} handler - Async function called for each due job.
@@ -139,11 +145,14 @@ class Scheduler {
               job.nextRun = this._parseSchedule(job.schedule).toISOString();
             } catch (err) {
               job.status = 'failed';
-              if (this.onError) this._report(err, job);
-              else console.warn(`[Scheduler] Job ${job.id} failed and will not run again: ${/** @type {Error} */ (err).message}`);
+              this._report(err, job, `Job ${job.id} failed and will not run again`);
             }
           }
-          try { this._save(); } catch (err) { this._report(err, job); }
+          try {
+            this._save();
+          } catch (err) {
+            this._report(err, job, `Could not save the jobs file; job ${job.id} may run again after a restart`);
+          }
         }
       }
     };

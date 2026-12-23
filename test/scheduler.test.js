@@ -337,6 +337,20 @@ describe('Scheduler', () => {
     assert.deepEqual(sched.list().map(j => j.status), ['done', 'done']);
   });
 
+  it('warns about a failed save when there is no onError', async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const sub = mkdtempSync(join(dir, 'gone-'));
+    const sched = new Scheduler({ file: join(sub, 'jobs.json'), interval: 20 });
+    t.after(() => sched.stop());
+    sched.add({ schedule: '0s', action: 'x' });
+    rmSync(sub, { recursive: true });
+    sched.start(() => {});
+    await waitFor(() => warn.mock.callCount() > 0);
+
+    assert.match(warn.mock.calls[0].arguments[0], /Could not save the jobs file; job 1 may run again after a restart: .*ENOENT/);
+    assert.equal(sched.list()[0].status, 'done');
+  });
+
   it('a rejecting async onError does not escape the tick', async (t) => {
     let calls = 0;
     const sched = new Scheduler({ interval: 20, onError: async () => { calls++; throw new Error('onError broke'); } });
