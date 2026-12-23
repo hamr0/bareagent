@@ -777,6 +777,8 @@ scheduler.start(async (job) => {
 });
 ```
 
+Job `status` is `'active'`, `'done'` (a `once` job that has run) or `'failed'`. A recurring job that cannot be rescheduled (e.g. `cron-parser` missing) becomes `'failed'` and never runs again: `remove(id)` it and `add` it again. That error goes to `onError`, or to `console.warn` when none is set. Handler errors and job-file save errors also go to `onError` (silent without one); none of them stops the tick loop.
+
 ## Wiring with Planner + StateMachine
 
 ```javascript

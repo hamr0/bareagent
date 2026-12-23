@@ -61,6 +61,18 @@ class Scheduler {
     if (this._file) writeFileSync(this._file, JSON.stringify(this._jobs, null, 2));
   }
 
+  /**
+   * Hand an error to onError. Neither a throw nor a rejection from it may escape the tick.
+   * @param {unknown} err
+   * @param {Job} job
+   * @private
+   */
+  _report(err, job) {
+    try {
+      Promise.resolve(this.onError?.(err, job)).catch(() => {});
+    } catch { /* swallow onError throws */ }
+  }
+
   /** @param {{ type?: string, schedule: string, action: * }} job */
   add(job) {
     const id = this._nextId++;
@@ -97,6 +109,10 @@ class Scheduler {
    * - Within a single tick, due jobs are executed sequentially (awaited one at a time).
    * - If a handler throws, the error is passed to `onError(err, job)` if configured.
    *   The tick loop continues to the next job — handler errors never crash the scheduler.
+   * - If a recurring job cannot be rescheduled, its `status` becomes `'failed'` and it never
+   *   runs again (remove it and add it again). The error goes to `onError`, or to `console.warn`.
+   * - If saving the job file fails, the error goes to `onError` and the loop continues.
+   * - A throwing or rejecting `onError` is ignored.
    *
    * @param {(job: object) => Promise<void>} handler - Async function called for each due job.
    */
@@ -113,15 +129,21 @@ class Scheduler {
         try {
           await handler(job);
         } catch (err) {
-          try { this.onError?.(err, job); } catch { /* swallow onError throws */ }
+          this._report(err, job);
         } finally {
           this._running.delete(job.id);
           if (job.type === 'once') {
             job.status = 'done';
           } else {
-            job.nextRun = this._parseSchedule(job.schedule).toISOString();
+            try {
+              job.nextRun = this._parseSchedule(job.schedule).toISOString();
+            } catch (err) {
+              job.status = 'failed';
+              if (this.onError) this._report(err, job);
+              else console.warn(`[Scheduler] Job ${job.id} failed and will not run again: ${/** @type {Error} */ (err).message}`);
+            }
           }
-          this._save();
+          try { this._save(); } catch (err) { this._report(err, job); }
         }
       }
     };

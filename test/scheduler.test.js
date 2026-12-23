@@ -266,6 +266,88 @@ describe('Scheduler', () => {
     assert.equal(errors[0].action, 'fail-job');
   });
 
+  // Polls instead of sleeping a fixed time, so a loaded machine does not flake.
+  const waitFor = async (cond) => {
+    const deadline = Date.now() + 5000;
+    while (!cond()) {
+      assert.ok(Date.now() < deadline, 'timed out waiting for the tick loop');
+      await new Promise(r => setTimeout(r, 10));
+    }
+  };
+
+  const past = () => new Date(Date.now() - 1000).toISOString();
+
+  // A recurring job that is due now and cannot be rescheduled afterwards.
+  const addUnschedulable = (sched) => {
+    sched.add({ schedule: '1h', action: 'bad', type: 'recurring' });
+    Object.assign(sched._jobs.at(-1), { schedule: 'banana', nextRun: past() });
+  };
+
+  it('a failed reschedule fails only that job and the tick loop continues', async (t) => {
+    const file = join(dir, 'jobs.json');
+    const errors = [];
+    const sched = new Scheduler({ file, interval: 20, onError: (err, job) => errors.push([err, job]) });
+    t.after(() => sched.stop());
+    addUnschedulable(sched);
+    sched.add({ schedule: '1h', action: 'ok', type: 'recurring' });
+    sched._jobs[1].nextRun = past();
+
+    const ran = [];
+    sched.start((job) => { ran.push(job.action); });
+    await waitFor(() => ran.length === 2);
+    sched._jobs[1].nextRun = past();
+    await waitFor(() => ran.length === 3);
+
+    assert.deepEqual(ran, ['bad', 'ok', 'ok']);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0][0].message, /Cannot parse schedule/);
+    assert.equal(errors[0][1].action, 'bad');
+    assert.deepEqual(sched.list().map(j => j.status), ['failed', 'active']);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8'))[0].status, 'failed');
+  });
+
+  it('warns once about a failed reschedule when there is no onError', async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const sched = new Scheduler({ interval: 20 });
+    t.after(() => sched.stop());
+    addUnschedulable(sched);
+    sched.start(() => {});
+    await waitFor(() => warn.mock.callCount() > 0);
+    await new Promise(r => setTimeout(r, 100));
+
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(warn.mock.calls[0].arguments[0], /Job 1 failed and will not run again/);
+  });
+
+  it('a failed save inside the tick goes to onError and the loop continues', async (t) => {
+    const sub = mkdtempSync(join(dir, 'gone-'));
+    const errors = [];
+    const sched = new Scheduler({ file: join(sub, 'jobs.json'), interval: 20, onError: (err) => errors.push(err) });
+    t.after(() => sched.stop());
+    sched.add({ schedule: '0s', action: 'first' });
+    sched.add({ schedule: '0s', action: 'second' });
+    rmSync(sub, { recursive: true });
+
+    const ran = [];
+    sched.start((job) => { ran.push(job.action); });
+    await waitFor(() => errors.length === 2);
+
+    assert.deepEqual(ran, ['first', 'second']);
+    assert.deepEqual(errors.map(e => e.code), ['ENOENT', 'ENOENT']);
+    assert.deepEqual(sched.list().map(j => j.status), ['done', 'done']);
+  });
+
+  it('a rejecting async onError does not escape the tick', async (t) => {
+    let calls = 0;
+    const sched = new Scheduler({ interval: 20, onError: async () => { calls++; throw new Error('onError broke'); } });
+    t.after(() => sched.stop());
+    sched.add({ schedule: '0s', action: 'x' });
+    sched.start(() => { throw new Error('handler broke'); });
+    await waitFor(() => calls === 1);
+    // An unhandled rejection would fail this test once the event loop turns.
+    await new Promise(r => setTimeout(r, 50));
+  });
+
   it('overlap prevention skips job still running on next tick', async () => {
     const sched = new Scheduler({ interval: 30 });
     sched.add({ schedule: '0s', action: 'slow', type: 'recurring' });

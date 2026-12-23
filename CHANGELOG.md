@@ -9,6 +9,8 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 - **`Scheduler` cron schedules work again with `cron-parser` 5.** v5 removed the `parseExpression` export, so every cron schedule was rejected as `Cannot parse schedule`. The scheduler now calls `CronExpressionParser.parse`. v4 is not supported.
 - **A missing `cron-parser` package is no longer reported as a bad schedule.** The error says the optional package is needed. A wrong major version and a broken install are reported as such too. A bad expression keeps the same message. Missing-package and bad-expression errors now carry the original error as `cause`.
 
+- **A failed reschedule or job-file save no longer crashes the process.** An error there, or a rejecting async `onError`, escaped the `Scheduler` tick as an unhandled rejection. A recurring job that cannot be rescheduled now gets `status: 'failed'` (a new value) and never runs again: remove it and add it again. The error goes to `onError`, or to `console.warn` when none is set. A save error goes to `onError` (silent without one) and the loop continues.
+
 ### Security
 
 - **`cron-parser` optionalDependency `^4.9.0` -> `^5.10.1`** (security update, PR #85).
