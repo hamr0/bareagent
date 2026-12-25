@@ -24,7 +24,7 @@ const { resolveToolPath } = require('../tools/shell');
  * @typedef {object} GateExplanation
  * @property {boolean} allowed
  * @property {string} [outcome]
- * @property {string} [rule]
+ * @property {string | null} [rule] - null on a plain allow.
  * @property {string} [severity]
  * @property {string[]} [unset]
  * @property {any} [also]

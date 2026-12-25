@@ -2,6 +2,13 @@
 
 All notable changes to bare-agent are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A real bareguard `Gate` passed to `wireGate` now type-checks under `strictNullChecks`.** `GateExplanation.rule` was typed `string`, but `gate.explain()` returns `null` on a plain allow, so TypeScript projects got TS2345. Types only.
+- **The CLI (`gate` config) now loads bareguard, which is ESM-only, with `import()` instead of `require()`.**
+
 ## [0.64.0] - 2026-12-23
 
 ### Fixed

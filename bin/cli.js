@@ -136,7 +136,7 @@ async function runConfigMode(cfgPath) {
   let gatedTools = tools;
   if (cfg.gate) {
     try {
-      const { Gate } = require('bareguard');
+      const { Gate } = await import('bareguard');
       const { wireGate } = require('../src/bareguard-adapter');
 
       // Headless humanChannel default: warn once, deny safely. Overridden if
