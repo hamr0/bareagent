@@ -8,8 +8,8 @@ const { resolveToolPath } = require('../tools/shell');
 /** @typedef {import('../types').Usage} Usage */
 
 /**
- * A bareguard Gate instance. Comes from the ambient `bareguard` module, so its
- * methods are accessed structurally here.
+ * A bareguard Gate instance, typed structurally here: only the methods
+ * bareagent calls.
  * @typedef {object} Gate
  * @property {(action: any) => (GateDecision | Promise<GateDecision>)} check
  * @property {(action: any, outcome?: any) => any} record
@@ -24,7 +24,7 @@ const { resolveToolPath } = require('../tools/shell');
  * @typedef {object} GateExplanation
  * @property {boolean} allowed
  * @property {string} [outcome]
- * @property {string} [rule]
+ * @property {string | null} [rule] - null on a plain allow.
  * @property {string} [severity]
  * @property {string[]} [unset]
  * @property {any} [also]
@@ -183,7 +183,7 @@ let warnedWrap = false;
  * @fails never throws; a gate halt surfaces as a HaltError the Loop catches and exits cleanly, and a deny is an advisory string fed back to the model.
  *
  * @example
- *   const { Gate } = require('bareguard');
+ *   const { Gate } = await import('bareguard');
  *   const { Loop } = require('bare-agent');
  *   const { wireGate } = require('bare-agent/bareguard');
  *

@@ -2,9 +2,11 @@
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtempSync, mkdirSync, rmSync, readFileSync } = require('node:fs');
+const fs = require('node:fs');
+const { mkdtempSync, mkdirSync, rmSync, readFileSync, readdirSync, writeFileSync, chmodSync, statSync, symlinkSync, lstatSync } = fs;
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
+const { spawnSync } = require('node:child_process');
 const Module = require('node:module');
 const { Scheduler } = require('../src/scheduler');
 
@@ -18,6 +20,17 @@ describe('Scheduler', () => {
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
   });
+
+  // Polls instead of sleeping a fixed time, so a loaded machine does not flake.
+  const waitFor = async (cond) => {
+    const deadline = Date.now() + 5000;
+    while (!cond()) {
+      assert.ok(Date.now() < deadline, 'timed out waiting for the tick loop');
+      await new Promise(r => setTimeout(r, 10));
+    }
+  };
+
+  const past = () => new Date(Date.now() - 1000).toISOString();
 
   it('adds a job and returns an id', () => {
     const sched = new Scheduler();
@@ -79,6 +92,207 @@ describe('Scheduler', () => {
     sched.remove(id);
     assert.deepEqual(sched.list(), []);
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), []);
+  });
+
+  it('a due job removed during a tick does not run in that tick', async (t) => {
+    const sched = new Scheduler();
+    t.after(() => sched.stop());
+    sched.add({ schedule: '0s', action: 'first' });
+    const second = sched.add({ schedule: '0s', action: 'second' });
+
+    const ran = [];
+    sched.start((job) => {
+      ran.push(job.action);
+      if (job.action === 'first') sched.remove(second);
+    });
+    await waitFor(() => sched.list()[0].status === 'done');
+    await new Promise(r => setTimeout(r, 50));
+
+    assert.deepEqual(ran, ['first']);
+  });
+
+  // scheduler.js takes fs apart at load, so stub fs first and then load a fresh copy.
+  const freshScheduler = (t) => {
+    const modulePath = require.resolve('../src/scheduler');
+    const cached = require.cache[modulePath];
+    delete require.cache[modulePath];
+    t.after(() => { require.cache[modulePath] = cached; });
+    return require(modulePath).Scheduler;
+  };
+
+  const failWith = (code) => () => { throw Object.assign(new Error(code), { code }); };
+
+  it('a save that fails partway leaves the old file whole and no temp behind', (t) => {
+    const file = join(dir, 'jobs.json');
+    new Scheduler({ file }).add({ schedule: '1h', action: 'keep me' });
+    const before = readFileSync(file);
+
+    // A full disk: part of the data lands, then ENOSPC.
+    const real = fs.writeFileSync;
+    t.mock.method(fs, 'writeFileSync', (path, data, options) => {
+      real(path, data.slice(0, 10), options);
+      throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    });
+    const Stubbed = freshScheduler(t);
+
+    assert.throws(() => new Stubbed({ file }).add({ schedule: '1h', action: 'lost' }), { code: 'ENOSPC' });
+    assert.deepEqual(readFileSync(file), before);
+    assert.deepEqual(readdirSync(dir), ['jobs.json']);
+  });
+
+  it('a jobs file that cannot be renamed over (EBUSY, a mount point) is written in place', (t) => {
+    const file = join(dir, 'jobs.json');
+    writeFileSync(file, '[]');
+    t.mock.method(fs, 'renameSync', failWith('EBUSY'));
+    const Stubbed = freshScheduler(t);
+
+    new Stubbed({ file }).add({ schedule: '1h', action: 'saved' });
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).map(j => j.action), ['saved']);
+    assert.deepEqual(readdirSync(dir), ['jobs.json']);
+  });
+
+  // The temp name must not grow from the jobs file name: 255 bytes is the usual limit.
+  it('a jobs file with a 255-byte name saves twice and leaves no temp behind', () => {
+    const name = `${'j'.repeat(250)}.json`;
+    const sched = new Scheduler({ file: join(dir, name) });
+    sched.add({ schedule: '1h', action: 'first' });
+    sched.add({ schedule: '1h', action: 'second' }); // the file exists now: temp and rename
+    assert.equal(JSON.parse(readFileSync(join(dir, name), 'utf8')).length, 2);
+    assert.deepEqual(readdirSync(dir), [name]);
+  });
+
+  it('a failed in-place write after EBUSY throws its own error and leaves no temp', (t) => {
+    const file = join(dir, 'jobs.json');
+    writeFileSync(file, '[]');
+    t.mock.method(fs, 'renameSync', failWith('EBUSY'));
+    const real = fs.writeFileSync;
+    t.mock.method(fs, 'writeFileSync', (path, data, options) => {
+      if (!String(path).endsWith('.tmp')) failWith('ENOSPC')();
+      real(path, data, options);
+    });
+    const Stubbed = freshScheduler(t);
+
+    assert.throws(() => new Stubbed({ file }).add({ schedule: '1h', action: 'lost' }), { code: 'ENOSPC' });
+    assert.deepEqual(readdirSync(dir), ['jobs.json']);
+  });
+
+  it('any other rename failure still throws and keeps the old file', (t) => {
+    const file = join(dir, 'jobs.json');
+    writeFileSync(file, '[]');
+    t.mock.method(fs, 'renameSync', failWith('EIO'));
+    const Stubbed = freshScheduler(t);
+
+    assert.throws(() => new Stubbed({ file }).add({ schedule: '1h', action: 'lost' }), { code: 'EIO' });
+    assert.equal(readFileSync(file, 'utf8'), '[]');
+    assert.deepEqual(readdirSync(dir), ['jobs.json']);
+  });
+
+  const posixOnly = { skip: process.platform === 'win32' && 'POSIX modes and symlinks' };
+
+  // In a child with a timeout: the save is synchronous, so a loop would hang the test runner.
+  it('a symlink that resolves back to itself fails the save and is kept', posixOnly, () => {
+    const link = join(dir, 'jobs.json');
+    symlinkSync('missing/../jobs.json', link);
+    const script = `
+      const { Scheduler } = require(process.argv[1]);
+      try { new Scheduler({ file: process.argv[2] }).add({ schedule: '1h', action: 'x' }); }
+      catch (err) { process.stdout.write(err.code); }`;
+    const r = spawnSync(process.execPath, ['-e', script, require.resolve('../src/scheduler'), link],
+      { encoding: 'utf8', timeout: 10000 });
+    assert.equal(r.status, 0, `signal=${r.signal} ${r.stderr}`);
+    assert.equal(r.stdout, 'ENOENT');
+    assert.ok(lstatSync(link).isSymbolicLink());
+    assert.deepEqual(readdirSync(dir), ['jobs.json']);
+  });
+
+  // `cur/..` is releases/, not dir: only the OS resolves it that way.
+  const linkThroughDirLink = () => {
+    mkdirSync(join(dir, 'releases', 'v1'), { recursive: true });
+    symlinkSync('releases/v1', join(dir, 'cur'));
+    const link = join(dir, 'jobs.json');
+    symlinkSync('cur/../state.json', link);
+    writeFileSync(join(dir, 'state.json'), 'unrelated');
+    return link;
+  };
+
+  it('a symlink with `..` after a directory link saves to the file the OS reads', posixOnly, () => {
+    const link = linkThroughDirLink();
+    writeFileSync(join(dir, 'releases', 'state.json'), '[]');
+    new Scheduler({ file: link }).add({ schedule: '1h', action: 'x' });
+    assert.equal(JSON.parse(readFileSync(join(dir, 'releases', 'state.json'), 'utf8')).length, 1);
+    assert.equal(readFileSync(join(dir, 'state.json'), 'utf8'), 'unrelated');
+    assert.ok(lstatSync(link).isSymbolicLink());
+  });
+
+  it('a dangling symlink with `..` after a directory link creates the file the OS reads', posixOnly, () => {
+    const link = linkThroughDirLink();
+    new Scheduler({ file: link }).add({ schedule: '1h', action: 'x' });
+    assert.deepEqual(new Scheduler({ file: link }).list().map(j => j.action), ['x']);
+    assert.equal(JSON.parse(readFileSync(join(dir, 'releases', 'state.json'), 'utf8')).length, 1);
+    assert.equal(readFileSync(join(dir, 'state.json'), 'utf8'), 'unrelated');
+  });
+
+  // Root ignores directory permissions.
+  const needsPermissions = { skip: (process.platform === 'win32' || process.getuid?.() === 0) && 'needs POSIX permissions, not root' };
+
+  it('a jobs file in a directory that is not writable still saves', needsPermissions, () => {
+    const folder = join(dir, 'locked');
+    mkdirSync(folder);
+    const file = join(folder, 'jobs.json');
+    writeFileSync(file, '[]');
+    chmodSync(folder, 0o555);
+    // finally, not t.after: afterEach removes the folder before t.after runs.
+    try {
+      new Scheduler({ file }).add({ schedule: '1h', action: 'saved' });
+      assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).map(j => j.action), ['saved']);
+      assert.deepEqual(readdirSync(folder), ['jobs.json']);
+    } finally {
+      chmodSync(folder, 0o755);
+    }
+  });
+
+  const useUmask = (t, mask) => {
+    const old = process.umask(mask);
+    t.after(() => process.umask(old));
+  };
+
+  it('a save keeps the mode of an existing jobs file, even bits the umask would drop', posixOnly, (t) => {
+    useUmask(t, 0o022);
+    const file = join(dir, 'jobs.json');
+    writeFileSync(file, '[]');
+    for (const mode of [0o666, 0o600]) {
+      chmodSync(file, mode);
+      new Scheduler({ file }).add({ schedule: '1h', action: 'x' });
+      assert.equal(statSync(file).mode & 0o777, mode);
+    }
+  });
+
+  it('a new jobs file gets the usual mode (0666 less the umask)', posixOnly, (t) => {
+    useUmask(t, 0o002);
+    const file = join(dir, 'jobs.json');
+    new Scheduler({ file }).add({ schedule: '1h', action: 'x' });
+    assert.equal(statSync(file).mode & 0o777, 0o664);
+  });
+
+  it('a symlinked jobs file stays a symlink and its target is updated', posixOnly, () => {
+    const target = join(dir, 'real.json');
+    const link = join(dir, 'jobs.json');
+    writeFileSync(target, '[]');
+    symlinkSync('real.json', link);
+    new Scheduler({ file: link }).add({ schedule: '1h', action: 'x' });
+    assert.ok(lstatSync(link).isSymbolicLink());
+    assert.equal(JSON.parse(readFileSync(target, 'utf8')).length, 1);
+  });
+
+  it('a dangling symlink, even through a second link, creates the target and keeps the links', posixOnly, () => {
+    mkdirSync(join(dir, 'data'));
+    const link = join(dir, 'jobs.json');
+    symlinkSync('middle.json', link);
+    symlinkSync('data/real.json', join(dir, 'middle.json'));
+    new Scheduler({ file: link }).add({ schedule: '1h', action: 'x' });
+    assert.ok(lstatSync(link).isSymbolicLink());
+    assert.ok(lstatSync(join(dir, 'middle.json')).isSymbolicLink());
+    assert.equal(JSON.parse(readFileSync(join(dir, 'data', 'real.json'), 'utf8')).length, 1);
   });
 
   it('parses relative schedule: seconds', () => {
@@ -305,17 +519,6 @@ describe('Scheduler', () => {
     assert.equal(errors[0].action, 'fail-job');
   });
 
-  // Polls instead of sleeping a fixed time, so a loaded machine does not flake.
-  const waitFor = async (cond) => {
-    const deadline = Date.now() + 5000;
-    while (!cond()) {
-      assert.ok(Date.now() < deadline, 'timed out waiting for the tick loop');
-      await new Promise(r => setTimeout(r, 10));
-    }
-  };
-
-  const past = () => new Date(Date.now() - 1000).toISOString();
-
   // A recurring job that is due now and cannot be rescheduled afterwards.
   const addUnschedulable = (sched) => {
     sched.add({ schedule: '1h', action: 'bad', type: 'recurring' });
@@ -422,6 +625,25 @@ describe('Scheduler', () => {
 
     assert.equal(warn.mock.callCount(), 1);
     assert.match(warn.mock.calls[0].arguments[0], /Job 1 failed and will not run again/);
+  });
+
+  // With the default 60s interval only the first tick runs inside waitFor's 5s.
+  it('a due job added by a handler during a tick runs in that same tick', async (t) => {
+    const sched = new Scheduler();
+    t.after(() => sched.stop());
+    sched.add({ schedule: '0s', action: 'first' });
+
+    const ran = [];
+    sched.start((job) => {
+      ran.push(job.action);
+      if (job.action !== 'first') return;
+      sched.add({ schedule: '1h', action: 'added' });
+      // Due relative to the tick's own start time, whatever the clock does.
+      sched._jobs.at(-1).nextRun = past();
+    });
+    await waitFor(() => ran.length === 2);
+
+    assert.deepEqual(ran, ['first', 'added']);
   });
 
   it('overlap prevention skips job still running on next tick', async () => {

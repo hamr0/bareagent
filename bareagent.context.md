@@ -313,7 +313,7 @@ persistent JSONL*. UNIX figured this out in 1973.
 
 ```javascript
 const { Loop, wireGate } = require('bare-agent');
-const { Gate } = require('bareguard');
+const { Gate } = await import('bareguard');
 const { createSpawnTool, createDeferTool } = require('bare-agent/tools');
 
 const gate = new Gate({
@@ -349,6 +349,12 @@ declare a `gate` block (v0.11.0)** — `bin/cli.js` refuses a gate-less
 config (`exit 1`) rather than run a child with no policy/budget/depth
 limits, since the parent gate only sees the config *path*, not its
 contents. Set `"ungoverned": true` in the config to explicitly opt out.
+`gate.humanChannel` may be a file path, relative to the config file and inside
+its directory; the file exports a function (CommonJS `module.exports` or ESM
+`export default`). A file without one, or a file type that Node's `import()` cannot load
+(e.g. `./chan.handler`), is a startup error. So is an ES module whose top-level `await` never
+settles; if something else keeps the process alive (e.g. a mounted MCP server), the CLI waits
+on it instead of exiting.
 
 **`defer({ action, when })`** — append a JSONL record to the queue file
 (default `./bareagent-defers.jsonl`, override `BAREAGENT_DEFER_QUEUE`).
@@ -450,7 +456,7 @@ bulk mode in `errors` — instead of crashing the host. If a `cwd` (bridge-level
 Every tool call (native, MCP, browsing, mobile, user-defined) flows through `Loop.run()`. The `policy` option is the single chokepoint; the recommended wiring delegates every decision to a [bareguard](https://github.com/hamr0/bareguard) `Gate`. Bareguard owns the audit log, budget caps, content rules, fs/net/bash primitives, and humanChannel — bareagent just respects the verdict.
 
 ```javascript
-const { Gate } = require('bareguard');
+const { Gate } = await import('bareguard');
 const { Loop, wireGate } = require('bare-agent');
 const { OpenAI } = require('bare-agent/providers');
 const { createShellTools } = require('bare-agent/tools');
@@ -777,7 +783,16 @@ scheduler.start(async (job) => {
 });
 ```
 
-Job `status` is `'active'`, `'done'` (a `once` job that has run) or `'failed'`. A recurring job that cannot be rescheduled (e.g. `cron-parser` missing) becomes `'failed'` and never runs again: `remove(id)` it and `add` it again. That error goes to `onError`, or to `console.warn` when none is set. A job-file save error goes to `onError`, or to `console.warn` when none is set (the file is stale, so a job may run again after a restart). Handler errors go to `onError` (silent without one). None of them stops the tick loop. `add()` and `remove()` are different: if the job file cannot be saved they throw and leave the in-memory job list unchanged.
+Job `status` is `'active'`, `'done'` (a `once` job that has run) or `'failed'`. A recurring job that cannot be rescheduled (e.g. `cron-parser` missing) becomes `'failed'` and never runs again: `remove(id)` it and `add` it again. That error goes to `onError`, or to `console.warn` when none is set. A job-file save error goes to `onError`, or to `console.warn` when none is set (the file is stale, so a job may run again after a restart). Handler errors go to `onError` (silent without one). None of them stops the tick loop. `add()` and `remove()` are different: if the job file cannot be saved they throw and leave the in-memory job list unchanged. A job removed while a tick is running does not start in that tick; a run already started finishes.
+
+How the job file is saved:
+
+- A save writes a temp file and renames it over an existing job file, so a failed replace keeps the old file; there is no `fsync`, so power loss is not covered. The first save, with no old file, writes the file directly.
+- A replaced file: hard links to it break, and a read-only job file is replaced. The mode is kept and a symlinked job file stays a symlink. The new file belongs to the writing user and, normally, that user's group (a setgid directory, or macOS, gives it the directory's group). ACLs are not kept, so the file's group can end up with the access the ACL gave to a named user.
+- Saving over an existing file in a writable directory needs room for a second copy (space and one free inode); without it the save fails and the old file is kept.
+- Where the file cannot be replaced (a mount point such as a single-file Docker volume, or a directory that is not writable) it is written in place, so the directory does not have to be writable. An in-place save that fails, e.g. on a full disk, can damage the file, and the next `new Scheduler` then throws on the damaged JSON. For Docker, mounting the directory instead of the file avoids this.
+- A failed first save can leave an empty or partial file, with the same result at the next start.
+- A killed process can leave a hidden `.<hex>.tmp` file next to the job file (next to the target of a symlinked one); it is safe to delete.
 
 ## Wiring with Planner + StateMachine
 
@@ -1480,7 +1495,7 @@ Mobile tools follow the observe-act pattern: action tools auto-return a fresh sn
 > **⚠️ `shell_exec` injection caveat.** `"ls"` passes a base-command allowlist like `args.command.split(/\s+/)[0]`, but so does `"ls;rm -rf /tmp/x"` — the shell runs both. **A base-command allowlist is NOT safe for `shell_exec`.** For policy-gated use, prefer `shell_run({argv})` and allow-list on `args.argv[0]` — there is no shell in that path, so metacharacters are just literal argument bytes. Use `shell_exec` only when the agent needs pipes/redirects/globs, and gate it at a higher level (human approval, narrow intent).
 
 ```javascript
-const { Gate } = require('bareguard');
+const { Gate } = await import('bareguard');
 const { Loop, wireGate } = require('bare-agent');
 const { OpenAI } = require('bare-agent/providers');
 const { createShellTools } = require('bare-agent/tools');
@@ -1577,7 +1592,7 @@ try {
 **Runtime policy (arg-dependent checks).** Static allow/deny in the file handles coarse-grained permissions. For checks that depend on arguments (e.g. deny `send_message` only when `chat_id` matches a specific group), express them in your bareguard `Gate` config — `tools.denyArgPatterns` and `content.denyPatterns` cover most cases, and the `wireGate(gate).policy` adapter applies them to every tool source uniformly:
 
 ```javascript
-const { Gate } = require('bareguard');
+const { Gate } = await import('bareguard');
 const { Loop, wireGate } = require('bare-agent');
 const { createMCPBridge } = require('bare-agent/mcp');
 

@@ -1,6 +1,8 @@
 'use strict';
 
-const { readFileSync, writeFileSync, existsSync } = require('node:fs');
+const { readFileSync, writeFileSync, existsSync, renameSync, rmSync, chmodSync, statSync, realpathSync } = require('node:fs');
+const { randomBytes } = require('node:crypto');
+const { dirname, join } = require('node:path');
 
 /**
  * Time-triggered agent turns. The only way the agent acts without being messaged.
@@ -38,7 +40,9 @@ class Scheduler {
    * @fails an errored job routes to the onError handler and never crashes the tick loop; a malformed cron/interval, or a cron schedule without the optional cron-parser package, is rejected when the job is added.
    * @example
    *   const sched = new Scheduler({ interval: 60000 });
-   *   sched.add({ id: 'poll', cron: '0 * * * *', run });
+   *   // type defaults to 'once'; a cron schedule needs the optional cron-parser package
+   *   sched.add({ schedule: '0 * * * *', action: 'poll', type: 'recurring' });
+   *   sched.start(async (job) => console.log(job.action));
    */
   constructor(options = {}) {
     this._file = options.file || null;
@@ -57,9 +61,38 @@ class Scheduler {
       : 1;
   }
 
-  /** @param {Job[]} [jobs] - The list to write; defaults to the current one. */
+  /**
+   * Write a sibling temp file, then rename it over the jobs file: a failed or killed write
+   * leaves the old file whole. No fsync, so power loss is not covered. Where the file cannot
+   * be replaced (a mount point, a locked directory) it is written in place instead.
+   * @param {Job[]} [jobs] - The list to write; defaults to the current one.
+   * @private
+   */
   _save(jobs = this._jobs) {
-    if (this._file) writeFileSync(this._file, JSON.stringify(jobs, null, 2));
+    if (!this._file) return;
+    const json = JSON.stringify(jobs, null, 2);
+    let target;
+    try {
+      // .native: the OS resolves the links. Plain realpathSync collapses `..` as text
+      // and can pick the wrong file.
+      target = realpathSync.native(this._file);
+    } catch (err) {
+      if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') throw err;
+      writeFileSync(this._file, json); // no old file to protect; the OS follows a dangling link
+      return;
+    }
+    const tmp = join(dirname(target), `.${randomBytes(9).toString('hex')}.tmp`);
+    try {
+      // 'wx' never follows or clobbers a file already at the temp path.
+      writeFileSync(tmp, json, { flag: 'wx', mode: 0o600 });
+      chmodSync(tmp, statSync(target).mode & 0o777);
+      renameSync(tmp, target);
+    } catch (err) {
+      try { rmSync(tmp, { force: true }); } catch { /* keep the first error */ }
+      const code = /** @type {string} */ (/** @type {NodeJS.ErrnoException} */ (err).code);
+      if (!['EBUSY', 'EACCES', 'EPERM', 'EROFS'].includes(code)) throw err;
+      writeFileSync(target, json); // cannot replace the file here: write in place
+    }
   }
 
   /**
@@ -138,6 +171,7 @@ class Scheduler {
     const tick = async () => {
       const now = new Date();
       for (const job of this._jobs) {
+        if (!this._jobs.includes(job)) continue; // removed during this tick
         if (job.status !== 'active') continue;
         if (this._running.has(job.id)) continue;
         if (new Date(job.nextRun) > now) continue;
