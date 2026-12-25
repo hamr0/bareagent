@@ -648,3 +648,41 @@ describe('createMCPBridge — a bridge file entry without a `tools` map', () => 
     });
   }
 });
+
+describe('createMCPBridge — systemContext governance wording', () => {
+  const { mkdtempSync, rmSync, realpathSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+
+  const OPEN = 'Governance: open (all tools exposed).';
+  const HINT = 'To restrict tools, edit .mcp-bridge.json and set tools to "deny".';
+  const ALL = { read_file: 'allow', write_file: 'allow', delete_file: 'allow', list_dir: 'allow', slow_tool: 'allow' };
+
+  for (const [label, mode, tools, tail] of [
+    ['config, unlisted tools', 'config', { read_file: 'allow' }, ['Governance: filtered.']],
+    ['config, every tool allowed', 'config', ALL, [OPEN]],
+    ['bridge file, every tool allowed', 'file', ALL, [OPEN, HINT]],
+    ['bridge file, an unlisted tool', 'file', { read_file: 'allow' }, ['Governance: filtered.']],
+  ]) {
+    it(label, async () => {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mcp-gov-')));
+      const log = console.log;
+      console.log = () => {};
+      try {
+        const servers = { m: { command: process.execPath, args: [MOCK_SERVER], tools } };
+        const opts = { config: { servers } };
+        if (mode === 'file') {
+          delete opts.config;
+          opts.bridgePath = join(dir, 'bridge.json');
+          writeFileSync(opts.bridgePath, JSON.stringify({ discovered: new Date().toISOString(), ttl: '1d', servers }));
+        }
+        const bridge = await createMCPBridge({ ...opts, timeout: 8000 });
+        await bridge.close();
+        const lines = bridge.systemContext.split('\n');
+        assert.deepEqual(lines.slice(2), tail);
+      } finally {
+        console.log = log;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+});

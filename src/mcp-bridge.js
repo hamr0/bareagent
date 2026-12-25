@@ -5,6 +5,7 @@ const { readFileSync, writeFileSync, existsSync, statSync, accessSync, constants
 const { join, isAbsolute } = require('node:path');
 const { homedir } = require('node:os');
 const { ToolError, ValidationError, TimeoutError } = require('./errors');
+const { isPlainObject } = require('./plain-object');
 
 /** @typedef {import('../types').ToolDef} ToolDef */
 
@@ -687,10 +688,13 @@ async function connectAndListTools(name, def, timeout = 15000, o = {}) {
  * @param {string[]} servers
  * @param {ToolDef[]} tools
  * @param {DeniedTool[]} denied
- * @param {boolean} [allowMode] - Signed allow-list mode: say nothing about restricted/other tools or the cache file.
+ * @param {object} o
+ * @param {boolean} [o.allowMode] - Signed allow-list mode: say nothing about restricted/other tools or the cache file.
+ * @param {boolean} [o.allExposed] - Every tool the connected servers listed is exposed.
+ * @param {boolean} [o.fileBacked] - `.mcp-bridge.json` is in use, so it can be suggested for restricting tools.
  * @returns {string}
  */
-function buildSystemContext(servers, tools, denied, allowMode = false) {
+function buildSystemContext(servers, tools, denied, { allowMode, allExposed, fileBacked }) {
   /** @type {string[]} */
   const lines = [];
   lines.push(`MCP Bridge: ${tools.length} tools available from ${servers.length} server(s): ${servers.join(', ')}.`);
@@ -717,10 +721,10 @@ function buildSystemContext(servers, tools, denied, allowMode = false) {
     lines.push('If you need a restricted tool, explain what you need and why to the user.');
   }
 
-  const governance = denied.length > 0 ? 'filtered' : 'open (all tools exposed)';
+  const governance = allExposed ? 'open (all tools exposed)' : 'filtered';
   lines.push(`Governance: ${governance}.`);
 
-  if (denied.length === 0) {
+  if (allExposed && fileBacked) {
     lines.push('To restrict tools, edit .mcp-bridge.json and set tools to "deny".');
   }
 
@@ -883,13 +887,6 @@ function makeUnvettedWarner(confirmServer) {
 /** @param {any} v @returns {string} */
 const typeName = (v) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
 
-/** @param {any} v */
-const isPlainObject = (v) => {
-  if (v === null || typeof v !== 'object') return false;
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
-};
-
 const TOOLS_HINT = 'needs a `tools` map, e.g. {"tool_name":"allow"}';
 
 /**
@@ -1024,7 +1021,7 @@ async function createAllowBridge(allow, o) {
     metaTools: buildMetaTools(tools, undefined, excluded),
     servers: connected,
     denied: [],
-    systemContext: buildSystemContext(connected, tools, [], true),
+    systemContext: buildSystemContext(connected, tools, [], { allowMode: true }),
     errors,
     missing,
     close: async () => { await Promise.all(children.map(killServer)); },
@@ -1247,6 +1244,8 @@ async function createMCPBridge(opts = {}) {
   const connected = [];
   /** @type {DeniedTool[]} */
   const denied = [];
+  // Set when a connected server lists a tool that is not exposed (denied, or not named in `tools`).
+  let hidden = false;
 
   await Promise.all(serverNames.map(async (name) => {
     const serverConf = cfg.servers[name];
@@ -1271,6 +1270,7 @@ async function createMCPBridge(opts = {}) {
 
       tools.push(...wrapped);
       connected.push(name);
+      if (allowed.length < mcpTools.length) hidden = true;
 
       // Track denied tools with descriptions from the server
       for (const t of mcpTools) {
@@ -1283,7 +1283,7 @@ async function createMCPBridge(opts = {}) {
     }
   }));
 
-  const systemContext = buildSystemContext(connected, tools, denied);
+  const systemContext = buildSystemContext(connected, tools, denied, { allExposed: !hidden, fileBacked: !inMemory });
   if (connected.length > 0) console.log(systemContext);
 
   const metaTools = buildMetaTools(tools, config?.discovered);
