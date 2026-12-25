@@ -169,10 +169,10 @@ describe('Scheduler', () => {
   it('any other rename failure still throws and keeps the old file', (t) => {
     const file = join(dir, 'jobs.json');
     writeFileSync(file, '[]');
-    t.mock.method(fs, 'renameSync', failWith('EPERM'));
+    t.mock.method(fs, 'renameSync', failWith('EIO'));
     const Stubbed = freshScheduler(t);
 
-    assert.throws(() => new Stubbed({ file }).add({ schedule: '1h', action: 'lost' }), { code: 'EPERM' });
+    assert.throws(() => new Stubbed({ file }).add({ schedule: '1h', action: 'lost' }), { code: 'EIO' });
     assert.equal(readFileSync(file, 'utf8'), '[]');
     assert.deepEqual(readdirSync(dir), ['jobs.json']);
   });
@@ -180,7 +180,7 @@ describe('Scheduler', () => {
   const posixOnly = { skip: process.platform === 'win32' && 'POSIX modes and symlinks' };
 
   // In a child with a timeout: the save is synchronous, so a loop would hang the test runner.
-  it('a symlink that resolves back to itself fails the save with ELOOP and is kept', posixOnly, () => {
+  it('a symlink that resolves back to itself fails the save and is kept', posixOnly, () => {
     const link = join(dir, 'jobs.json');
     symlinkSync('missing/../jobs.json', link);
     const script = `
@@ -190,9 +190,55 @@ describe('Scheduler', () => {
     const r = spawnSync(process.execPath, ['-e', script, require.resolve('../src/scheduler'), link],
       { encoding: 'utf8', timeout: 10000 });
     assert.equal(r.status, 0, `signal=${r.signal} ${r.stderr}`);
-    assert.equal(r.stdout, 'ELOOP');
+    assert.equal(r.stdout, 'ENOENT');
     assert.ok(lstatSync(link).isSymbolicLink());
     assert.deepEqual(readdirSync(dir), ['jobs.json']);
+  });
+
+  // `cur/..` is releases/, not dir: only the OS resolves it that way.
+  const linkThroughDirLink = () => {
+    mkdirSync(join(dir, 'releases', 'v1'), { recursive: true });
+    symlinkSync('releases/v1', join(dir, 'cur'));
+    const link = join(dir, 'jobs.json');
+    symlinkSync('cur/../state.json', link);
+    writeFileSync(join(dir, 'state.json'), 'unrelated');
+    return link;
+  };
+
+  it('a symlink with `..` after a directory link saves to the file the OS reads', posixOnly, () => {
+    const link = linkThroughDirLink();
+    writeFileSync(join(dir, 'releases', 'state.json'), '[]');
+    new Scheduler({ file: link }).add({ schedule: '1h', action: 'x' });
+    assert.equal(JSON.parse(readFileSync(join(dir, 'releases', 'state.json'), 'utf8')).length, 1);
+    assert.equal(readFileSync(join(dir, 'state.json'), 'utf8'), 'unrelated');
+    assert.ok(lstatSync(link).isSymbolicLink());
+  });
+
+  it('a dangling symlink with `..` after a directory link creates the file the OS reads', posixOnly, () => {
+    const link = linkThroughDirLink();
+    new Scheduler({ file: link }).add({ schedule: '1h', action: 'x' });
+    assert.deepEqual(new Scheduler({ file: link }).list().map(j => j.action), ['x']);
+    assert.equal(JSON.parse(readFileSync(join(dir, 'releases', 'state.json'), 'utf8')).length, 1);
+    assert.equal(readFileSync(join(dir, 'state.json'), 'utf8'), 'unrelated');
+  });
+
+  // Root ignores directory permissions.
+  const needsPermissions = { skip: (process.platform === 'win32' || process.getuid?.() === 0) && 'needs POSIX permissions, not root' };
+
+  it('a jobs file in a directory that is not writable still saves', needsPermissions, () => {
+    const folder = join(dir, 'locked');
+    mkdirSync(folder);
+    const file = join(folder, 'jobs.json');
+    writeFileSync(file, '[]');
+    chmodSync(folder, 0o555);
+    // finally, not t.after: afterEach removes the folder before t.after runs.
+    try {
+      new Scheduler({ file }).add({ schedule: '1h', action: 'saved' });
+      assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).map(j => j.action), ['saved']);
+      assert.deepEqual(readdirSync(folder), ['jobs.json']);
+    } finally {
+      chmodSync(folder, 0o755);
+    }
   });
 
   const useUmask = (t, mask) => {

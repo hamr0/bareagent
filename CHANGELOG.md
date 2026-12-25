@@ -6,14 +6,14 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 
 ### Changed
 
-- **Behaviour change: the `Scheduler` jobs file is now replaced, not rewritten in place.** Its directory must be writable, not only the file, and a read-only jobs file in a writable directory is now replaced. Hard links to it break, and the new file belongs to the writing user. The mode is kept, and a symlinked jobs file stays a symlink. A jobs file that is itself a mount point (a single-file Docker volume) cannot be replaced, so it is still written in place, and a save that fails there can damage it. A jobs file symlink that resolves back to itself fails the save with `ELOOP`.
-- **Behaviour change: a `gate.humanChannel` file that exports no function is now a startup error** (exit 1) instead of a silent auto-deny. So is a file with an extension other than `.js`, `.cjs` or `.mjs` (e.g. `./chan.handler`), which loaded before, and an ES module whose top-level `await` never settles. If something else keeps the process alive (e.g. a mounted MCP server), the CLI waits on such an `await` instead of exiting.
+- **Behaviour change: the `Scheduler` jobs file is now replaced, not rewritten in place.** In a normal directory, hard links to it break, the new file belongs to the writing user, and a read-only jobs file is replaced. The mode is kept, and a symlinked jobs file stays a symlink. Where the file cannot be replaced (a mount point such as a single-file Docker volume, or a directory that is not writable) it is written in place as before. The directory does not have to be writable, but without that a failed save can damage the file.
+- **Behaviour change: a `gate.humanChannel` file that exports no function is now a startup error** (exit 1) instead of a silent auto-deny. So is a file type that Node's `import()` cannot load (e.g. `./chan.handler`), which loaded before, and an ES module whose top-level `await` never settles. If something else keeps the process alive (e.g. a mounted MCP server), the CLI waits on such an `await` instead of exiting.
 
 ### Fixed
 
 - **A real bareguard `Gate` passed to `wireGate` now type-checks under `strictNullChecks`.** `GateExplanation.rule` was typed `string`, but `gate.explain()` returns `null` on a plain allow, so TypeScript projects got TS2345. Types only.
 - **The CLI (`gate` config) now loads bareguard, which is ESM-only, with `import()` instead of `require()`.**
-- **A failed `Scheduler` save no longer destroys the jobs file.** On a full disk the file was truncated and every job was lost. The new content is now written to a temp file and renamed over the old one (a jobs file that is a mount point is the exception, see Changed). No `fsync`, so power loss is not covered.
+- **A failed `Scheduler` save no longer destroys the jobs file.** On a full disk the file was truncated and every job was lost. The new content is now written to a temp file and renamed over the old one (in-place saves are the exception, see Changed). No `fsync`, so power loss is not covered.
 - **A job removed during a `Scheduler` tick no longer runs in that tick.**
 - **The CLI now calls a `gate.humanChannel` file that is an ES module with `export default`.** On Node >= 22.12 it was silently ignored and every ask was auto-denied.
 

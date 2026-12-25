@@ -162,7 +162,7 @@ new Scheduler({
 - **`remove(jobId) -> void`** — a job removed during a tick does not start in it (a run already started finishes)
 - **`list() -> [jobs]`** (copies)
 - `add` and `remove`: if the jobs file cannot be saved, they throw and leave the in-memory job list unchanged
-- The jobs file is saved by writing a temp file and renaming it over the old one, so a failed save keeps the old file. The file's directory must be writable; hard links to the file break; no `fsync`, so power loss is not covered. A jobs file that is itself a mount point (a single-file Docker volume) cannot be replaced, so it is written in place; a save that fails there can damage the file. Mount its directory to avoid that.
+- The jobs file is saved by writing a temp file and renaming it over the old one, so a failed save keeps the old file; no `fsync`, so power loss is not covered. In a normal directory the file is replaced: hard links to it break, the new file belongs to the writing user, and a read-only jobs file is replaced. The mode is kept and a symlinked jobs file stays a symlink. Where the file cannot be replaced (a mount point such as a single-file Docker volume, or a directory that is not writable) it is written in place. The directory does not have to be writable, but without that a failed save can damage the file.
 - **`start(handler) -> void`** — handler: `async (job) => {}`
 - Job `status`: `'active'`, `'done'`, or `'failed'` (a recurring job that could not be rescheduled; it never runs again, so remove and re-add it)
 - **`stop() -> void`** (idempotent)

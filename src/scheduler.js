@@ -1,7 +1,6 @@
 'use strict';
 
-const { readFileSync, writeFileSync, existsSync, renameSync, rmSync, chmodSync, statSync, realpathSync, readlinkSync } = require('node:fs');
-const { dirname, resolve } = require('node:path');
+const { readFileSync, writeFileSync, existsSync, renameSync, rmSync, chmodSync, statSync, realpathSync } = require('node:fs');
 const { randomBytes } = require('node:crypto');
 
 /**
@@ -63,53 +62,35 @@ class Scheduler {
 
   /**
    * Write a sibling temp file, then rename it over the jobs file: a failed or killed write
-   * leaves the old file whole. No fsync, so power loss is not covered. A jobs file that is
-   * itself a mount point cannot be renamed over (EBUSY), so it is written in place instead.
+   * leaves the old file whole. No fsync, so power loss is not covered. Where the file cannot
+   * be replaced (a mount point, a locked directory) it is written in place instead.
    * @param {Job[]} [jobs] - The list to write; defaults to the current one.
    * @private
    */
   _save(jobs = this._jobs) {
     if (!this._file) return;
-    let target = this._file;
-    /** @type {number|undefined} */
-    let mode;
+    const json = JSON.stringify(jobs, null, 2);
+    let target;
     try {
-      // Rename onto the real file, so a symlinked jobs file stays a symlink.
-      target = realpathSync(this._file);
-      mode = statSync(target).mode & 0o777;
+      // .native: the OS resolves the links. Plain realpathSync collapses `..` as text
+      // and can pick the wrong file.
+      target = realpathSync.native(this._file);
     } catch (err) {
       if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') throw err;
-      // No file yet. Follow a dangling symlink, so its target is created.
-      for (let hops = 0; ; hops++) {
-        let next;
-        try {
-          next = resolve(realpathSync(dirname(target)), readlinkSync(target));
-        } catch { break; /* target is not a link */ }
-        // resolve() drops `..` lexically, so a link can lead back to itself.
-        if (hops === 40) {
-          throw Object.assign(new Error(`[Scheduler] Too many symbolic links: ${this._file}`), { code: 'ELOOP' });
-        }
-        target = next;
-      }
+      writeFileSync(this._file, json); // no old file to protect; the OS follows a dangling link
+      return;
     }
     const tmp = `${target}.${randomBytes(9).toString('hex')}.tmp`;
-    const json = JSON.stringify(jobs, null, 2);
     try {
-      // 'wx' never follows or clobbers a file already at the temp path. Over an existing file,
-      // start owner-only and then copy its mode; a new file gets the usual 0666 less the umask.
-      writeFileSync(tmp, json, { flag: 'wx', mode: mode === undefined ? 0o666 : 0o600 });
-      if (mode !== undefined) chmodSync(tmp, mode);
-      try {
-        renameSync(tmp, target);
-      } catch (err) {
-        if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'EBUSY') throw err;
-        // A mount point: a failed write here can leave the file partly written.
-        writeFileSync(target, json);
-        try { rmSync(tmp, { force: true }); } catch { /* the jobs are saved */ }
-      }
+      // 'wx' never follows or clobbers a file already at the temp path.
+      writeFileSync(tmp, json, { flag: 'wx', mode: 0o600 });
+      chmodSync(tmp, statSync(target).mode & 0o777);
+      renameSync(tmp, target);
     } catch (err) {
       try { rmSync(tmp, { force: true }); } catch { /* keep the first error */ }
-      throw err;
+      const code = /** @type {string} */ (/** @type {NodeJS.ErrnoException} */ (err).code);
+      if (!['EBUSY', 'EACCES', 'EPERM', 'EROFS'].includes(code)) throw err;
+      writeFileSync(target, json); // cannot replace the file here: write in place
     }
   }
 
