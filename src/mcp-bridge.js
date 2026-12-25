@@ -46,6 +46,14 @@ const { ToolError, ValidationError, TimeoutError } = require('./errors');
  */
 
 /**
+ * In-memory `config` option of createMCPBridge. `discovered`/`ttl` are accepted and ignored.
+ * @typedef {object} BridgeConfigInput
+ * @property {Record<string, {command: string, args?: string[], env?: Record<string, string>, cwd?: string, tools: Record<string, string>}>} servers - `tools` values: "allow" | "deny"
+ * @property {string} [discovered]
+ * @property {string} [ttl]
+ */
+
+/**
  * A denied-tool descriptor surfaced to the LLM.
  * @typedef {object} DeniedTool
  * @property {string} server
@@ -875,6 +883,33 @@ function makeUnvettedWarner(confirmServer) {
 /** @param {any} v @returns {string} */
 const typeName = (v) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
 
+/** @param {any} v */
+const isPlainObject = (v) => {
+  if (v === null || typeof v !== 'object') return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+};
+
+const TOOLS_HINT = 'needs a `tools` map, e.g. {"tool_name":"allow"}';
+
+/**
+ * Validate `opts.config`; only `servers` is kept. Messages name the TYPE only — never echo a value.
+ * @param {any} config
+ * @param {(msg: string) => Error} bad
+ * @returns {{servers: Record<string, BridgeServerEntry>, discovered?: string}}
+ */
+function validateConfig(config, bad) {
+  if (!isPlainObject(config)) throw bad(`config must be a plain object (got ${typeName(config)})`);
+  const { servers } = config;
+  if (!isPlainObject(servers)) throw bad(`config.servers must be a plain object (got ${typeName(servers)})`);
+  for (const [name, def] of Object.entries(servers)) {
+    if (!isPlainObject(def) || !isPlainObject(/** @type {any} */ (def).tools)) {
+      throw bad(`config server "${escapeControl(name)}" ${TOOLS_HINT}`);
+    }
+  }
+  return { servers: /** @type {Record<string, BridgeServerEntry>} */ (servers) };
+}
+
 /**
  * Validate `opts.allow`. Messages name the TYPE only — never echo a value.
  * @param {any} allow
@@ -883,8 +918,7 @@ const typeName = (v) => (v === null ? 'null' : Array.isArray(v) ? 'array' : type
 function validateAllow(allow) {
   const bad = (/** @type {string} */ msg) =>
     new ValidationError(`[MCP Bridge] ${msg}`, { context: { lib: 'bare-agent' } });
-  const proto = allow !== null && typeof allow === 'object' ? Object.getPrototypeOf(allow) : undefined;
-  if (typeof allow !== 'object' || allow === null || Array.isArray(allow) || (proto !== Object.prototype && proto !== null)) {
+  if (!isPlainObject(allow)) {
     throw bad(`allow must be a plain object of { serverName: string[] } (got ${typeName(allow)})`);
   }
   const entries = Object.entries(allow);
@@ -1016,6 +1050,12 @@ async function createAllowBridge(allow, o) {
  *
  * @param {object} [opts]
  * @param {string} [opts.bridgePath] - Path to .mcp-bridge.json. Default: .mcp-bridge.json in cwd.
+ * @param {BridgeConfigInput} [opts.config] - In-memory server definitions with their allow/deny maps. Never
+ *   reads or writes `.mcp-bridge.json` and never runs discovery (`discovered`/`ttl` are ignored); only these
+ *   servers are spawned (`servers` and `confirmServer` still apply). Each server needs a plain-object `tools`;
+ *   a tool not marked "allow" is not exposed, including one the map does not name. Cannot be combined with
+ *   `allow`, `bridgePath`, `configPaths`, `refresh` or `includeProjectConfig`. Bad shape or a conflict throws
+ *   `ValidationError` before anything spawns.
  * @param {string[]} [opts.configPaths] - Explicit config paths for discovery. When given, honored
  *   verbatim. When omitted, only the trusted $HOME/IDE defaults are scanned (NOT `./.mcp.json`).
  * @param {boolean} [opts.includeProjectConfig=false] - Also scan the project-cwd `./.mcp.json`
@@ -1046,7 +1086,7 @@ async function createAllowBridge(allow, o) {
  *   since each command is then vetted regardless of source.
  * @returns {Promise<{tools: ToolDef[], metaTools?: ToolDef[], servers: string[], systemContext: string, denied: DeniedTool[], errors: Array<{server: string, error: string}>, missing?: Array<{server: string, tool: string}>, close: Function}>}
  * @when you want to auto-discover MCP servers and expose them as bareagent tools in one call — with a trust hook gating command execution, or a per-run signed `allow` list that exposes only the named tools
- * @fails a trust hook returning false skips a server (its command never runs) and a throw is fail-closed (deny); with `allow` it is in-memory only (no cache file read or written) and signed tools the server does not list land in `missing`, never a throw; returns tools plus a close() to shut servers down.
+ * @fails a trust hook returning false skips a server (its command never runs) and a throw is fail-closed (deny); with `allow` it is in-memory only (no cache file read or written) and signed tools the server does not list land in `missing`, never a throw; with `config` nothing is read, written or discovered, and a bad shape or a conflicting option throws `ValidationError`; returns tools plus a close() to shut servers down.
  * @example
  *   const { tools, close } = await createMCPBridge();
  *   const loop = new Loop({ provider, tools });
@@ -1063,6 +1103,13 @@ async function createMCPBridge(opts = {}) {
     new ValidationError(`[MCP Bridge] ${msg}`, { context: { lib: 'bare-agent' } });
   const passEnv = validatePassEnv(opts.passEnv, bridgeBad);
   const cwd = validateBridgeCwd(opts.cwd, bridgeBad);
+  const inMemory = opts.config !== undefined;
+  if (inMemory) {
+    for (const k of /** @type {const} */ (['allow', 'bridgePath', 'configPaths', 'refresh', 'includeProjectConfig'])) {
+      if (opts[k] !== undefined) throw bridgeBad(`\`config\` cannot be combined with \`${k}\``);
+    }
+  }
+  const inlineConfig = inMemory ? validateConfig(opts.config, bridgeBad) : null;
   const bridgePath = opts.bridgePath || DEFAULT_BRIDGE_PATH();
   const timeout = opts.timeout || 15000;
   // 0 is a valid explicit "unbounded"; only undefined falls back to the default.
@@ -1083,8 +1130,9 @@ async function createMCPBridge(opts = {}) {
     });
   }
 
-  let config = readBridgeConfig(bridgePath);
-  const needsRefresh = opts.refresh || !config || isExpired(config);
+  /** @type {{servers: Record<string, BridgeServerEntry>, discovered?: string, ttl?: string} | null} */
+  let config = inlineConfig || readBridgeConfig(bridgePath);
+  const needsRefresh = !inMemory && (opts.refresh || !config || isExpired(/** @type {BridgeConfig|null} */ (config)));
 
   // Per-server connect failures from BOTH passes (discovery, then main), first message wins. `errors`
   // is derived from this once, at return time: servers that did not end up connected, once each.
@@ -1153,8 +1201,9 @@ async function createMCPBridge(opts = {}) {
         // If all servers failed, retain the existing config unchanged so
         // user-curated allow/deny settings are not destroyed on transient failures.
         if (freshTools.size > 0) {
-          config = mergeBridgeConfig(config, new Map(toDiscover), freshTools);
-          writeBridgeConfig(bridgePath, config);
+          const merged = mergeBridgeConfig(/** @type {BridgeConfig|null} */ (config), new Map(toDiscover), freshTools);
+          config = merged;
+          writeBridgeConfig(bridgePath, merged);
           console.log(`[MCP Bridge] Wrote ${bridgePath}`);
         } else if (!config) {
           return nothingConnected();
@@ -1172,7 +1221,6 @@ async function createMCPBridge(opts = {}) {
   // At this point config is guaranteed non-null: it either existed, was just
   // written by the refresh branch, or we returned early above.
   if (!config) return nothingConnected();
-  /** @type {BridgeConfig} */
   const cfg = config;
 
   // Filter to requested servers
@@ -1186,7 +1234,9 @@ async function createMCPBridge(opts = {}) {
   // Warn before the main-connect spawn too. On a warm run (config exists, no
   // refresh) this is the first and only spawn; on a cold run the discovery phase
   // already warned, so the once-flag makes this a no-op.
-  warnUnvettedSpawn(serverNames.map(n => ({ name: n, command: cfg.servers[n].command, args: cfg.servers[n].args })));
+  // An entry without a `tools` map (possible in a hand-edited file) is never spawned; see below.
+  const spawnable = serverNames.filter(n => isPlainObject(cfg.servers[n]?.tools));
+  warnUnvettedSpawn(spawnable.map(n => ({ name: n, command: cfg.servers[n].command, args: cfg.servers[n].args })));
 
   // Connect to servers and wrap only allowed tools
   /** @type {ToolDef[]} */
@@ -1200,14 +1250,15 @@ async function createMCPBridge(opts = {}) {
 
   await Promise.all(serverNames.map(async (name) => {
     const serverConf = cfg.servers[name];
-    const allowedToolNames = Object.entries(serverConf.tools)
-      .filter(([, perm]) => perm === 'allow')
-      .map(([t]) => t);
-    const deniedToolNames = Object.entries(serverConf.tools)
-      .filter(([, perm]) => perm !== 'allow')
-      .map(([t]) => t);
-
     try {
+      if (!isPlainObject(serverConf?.tools)) throw new Error(`server entry ${TOOLS_HINT}`);
+      const allowedToolNames = Object.entries(serverConf.tools)
+        .filter(([, perm]) => perm === 'allow')
+        .map(([t]) => t);
+      const deniedToolNames = Object.entries(serverConf.tools)
+        .filter(([, perm]) => perm !== 'allow')
+        .map(([t]) => t);
+
       // Denied by confirmServer: skip silently (the caller's decision, not a failure).
       if (!(await vetServer(name, serverConf))) return;
       const { mcpTools, client } = await connectAndListTools(name, serverConf, timeout, { passEnv, cwd });

@@ -1051,8 +1051,9 @@ const { liteCtxMcpBridgeConfig } = require('bare-agent/tools');
 const mcp = liteCtxMcpBridgeConfig({ root: './child-mem' });   // own-db isolation via --root
 // In the spawn child config (bin/cli.js --config): { provider, model, tools, mcp, gate }
 //   mcp: <the config above>   → child's MCPBridge mounts litectx-mcp; tools join BEFORE gating
-// cfg.mcp also accepts a directory-confined { bridgePath } pointing at a .mcp-bridge.json on disk.
-// Inline form: each server needs a `tools` map, and the config's `ttl`/`discovered` are ignored (no discovery).
+// cfg.mcp also accepts a directory-confined { bridgePath } pointing at a .mcp-bridge.json on disk (read only).
+// Either form is passed as createMCPBridge({ config }): each server needs a `tools` map, `ttl`/`discovered`
+//   are ignored, no discovery runs and nothing is written. In your own code: createMCPBridge({ config: mcp }).
 // cfg.mcp.passEnv (optional string[], F109) limits which parent env vars reach the mounted MCP servers
 //   (default: they inherit the child's full env incl. API keys); a bad value exits 1 via the mount error.
 // cfg.mcp.cwd (optional absolute dir) sets the mounted MCP servers' start folder; a bad value exits 1 the same way.
@@ -1636,6 +1637,7 @@ MCP tools arrive with the server name prepended (`beeperbox_send_message`, not `
 | Option | Default | Purpose |
 |---|---|---|
 | `bridgePath` | `./.mcp-bridge.json` | Override the config file location |
+| `config` | none | In-memory `{ servers: { name: { command, args?, env?, cwd?, tools: { rawTool: 'allow'\|'deny' } } } }`. No `.mcp-bridge.json` read or written, no discovery, `discovered`/`ttl` ignored. Cannot be combined with `allow`, `bridgePath`, `configPaths`, `refresh` or `includeProjectConfig`; a server without a `tools` map throws `ValidationError` |
 | `configPaths` | IDE defaults | Custom list of config files to scan |
 | `servers` | all discovered | Limit to a subset by name |
 | `timeout` | `15000` | Per-server init timeout in ms |

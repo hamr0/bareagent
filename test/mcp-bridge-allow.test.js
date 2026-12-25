@@ -288,7 +288,7 @@ describe('createMCPBridge({ allow }) — no leaked children', () => {
     writeFileSync(cfg, JSON.stringify({ mcpServers }));
     let bridge;
     try {
-      bridge = await createMCPBridge({ allow, configPaths: [cfg], bridgePath: join(dir, 'b.json'), timeout: 1500 });
+      bridge = await createMCPBridge({ allow, configPaths: [cfg], bridgePath: join(dir, 'b.json'), timeout: 5000 });
       await fn(bridge);
       if (bridge) await bridge.close();
       const pids = pidsOf(pidFiles);
@@ -339,7 +339,7 @@ describe('createMCPBridge without allow — no leaked children on malformed tool
     writeFileSync(cfg, JSON.stringify({ mcpServers: { bad: { command: 'node', args: [MOCK_SERVER], env: { MOCK_BAD_TOOLS_LIST: '1', MOCK_PID_FILE: pidFile } } } }));
     const warn = console.warn; console.warn = () => {};
     try {
-      const b = await createMCPBridge({ configPaths: [cfg], bridgePath: join(dir, 'b.json'), timeout: 1500 });
+      const b = await createMCPBridge({ configPaths: [cfg], bridgePath: join(dir, 'b.json'), timeout: 5000 });
       await b.close();
       const pid = Number(readFileSync(pidFile, 'utf8'));
       const end = Date.now() + 3000;

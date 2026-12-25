@@ -609,3 +609,42 @@ describe('createMCPBridge — discovery children are reaped when the config writ
     }
   });
 });
+
+describe('createMCPBridge — a bridge file entry without a `tools` map', () => {
+  const { mkdtempSync, rmSync, realpathSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const { spawnSync } = require('node:child_process');
+
+  for (const [label, makeBad] of [['no `tools`', (def) => def], ['a null entry', () => null]]) {
+    it(`${label}: listed in errors and never spawned; the others connect and close() reaps them`, () => {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mcp-notools-')));
+      try {
+        const def = (name) => ({ command: process.execPath, args: [MOCK_SERVER], env: { MOCK_PID_FILE: join(dir, `${name}.pid`) } });
+        const bridgePath = join(dir, 'bridge.json');
+        writeFileSync(bridgePath, JSON.stringify({
+          discovered: new Date().toISOString(), ttl: '1d',
+          servers: { bad: makeBad(def('bad')), ok: { ...def('ok'), tools: { read_file: 'allow' } } },
+        }));
+        const result = join(dir, 'result.json');
+        // A child process with a timeout: a leaked server child hangs it instead of this run.
+        const r = spawnSync(process.execPath, ['-e', `
+          const { createMCPBridge } = require(${JSON.stringify(require.resolve('../src/mcp-bridge'))});
+          createMCPBridge({ bridgePath: ${JSON.stringify(bridgePath)}, timeout: 8000 }).then(async (b) => {
+            await b.close();
+            require('fs').writeFileSync(${JSON.stringify(result)}, JSON.stringify({ servers: b.servers, errors: b.errors }));
+          });
+        `], { cwd: dir, encoding: 'utf8', timeout: 30000 });
+        assert.equal(r.status, 0, r.stderr);
+        assert.deepEqual(JSON.parse(readFileSync(result, 'utf8')), {
+          servers: ['ok'],
+          errors: [{ server: 'bad', error: 'server entry needs a `tools` map, e.g. {"tool_name":"allow"}' }],
+        });
+        assert.equal(existsSync(join(dir, 'bad.pid')), false, 'bad was spawned');
+        const okPid = Number(readFileSync(join(dir, 'ok.pid'), 'utf8'));
+        assert.throws(() => process.kill(okPid, 0), /ESRCH/, 'ok child still alive after close()');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+});

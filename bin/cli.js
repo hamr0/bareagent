@@ -73,68 +73,50 @@ async function runConfigMode(cfgPath) {
   const tools = await resolveTools(cfg.tools || [], { stream });
 
   // Optional MCP mount (RT-4) — a child config can mount MCP servers (e.g. litectx-mcp, read-only on
-  // its own db) via `cfg.mcp`. Accepts an inline bridge config (`{ servers }`, as built by
-  // `liteCtxMcpBridgeConfig`; its `ttl`/`discovered` are ignored) or `{ bridgePath }` pointing at one (confined to the config directory,
-  // same rule as gate.humanChannel). Mounted tools join the set BEFORE gating, so they traverse the
-  // same policy as native tools. `cfg.mcp.passEnv` (string[], optional) restricts which parent env
-  // vars reach the MCP servers (F109); `cfg.mcp.cwd` (absolute dir) sets the servers' start folder; invalid ⇒ the mount-failure exit below. The server `command` runs unsandboxed — same trust as `cfg.tools`.
+  // its own db) via `cfg.mcp`: inline `{ servers }` (as built by `liteCtxMcpBridgeConfig`) or
+  // `{ bridgePath }`, a bridge file confined to the config directory (same rule as gate.humanChannel).
+  // Either is the whole truth, passed in memory: no discovery, nothing written, `ttl`/`discovered`
+  // ignored. Mounted tools join the set BEFORE gating, so they traverse the same policy as native
+  // tools. `cfg.mcp.passEnv` (string[], optional) restricts which parent env vars reach the MCP
+  // servers (F109); `cfg.mcp.cwd` (absolute dir) sets their start folder. The server `command` runs
+  // unsandboxed — same trust as `cfg.tools`.
   /** @type {{ tools: ToolDef[], close: Function } | null} */
   let mcpBridge = null;
   if (cfg.mcp) {
     const { createMCPBridge } = require('../src/mcp-bridge');
-    const os = require('node:os');
-    const cfgDir = path.resolve(path.dirname(cfgPath));
-    let bridgePath;
-    let tmpDir = null;
-    if (cfg.mcp && typeof cfg.mcp === 'object' && cfg.mcp.servers) {
-      for (const [name, def] of Object.entries(cfg.mcp.servers)) {
-        const map = def && typeof def === 'object' ? /** @type {any} */ (def).tools : undefined;
-        if (!map || typeof map !== 'object' || Array.isArray(map)) {
-          process.stderr.write(`[cli] cfg.mcp server "${name}" needs a \`tools\` map, e.g. {"tool_name":"allow"}\n`);
-          process.exit(1);
-        }
+    /** @param {string} msg @returns {never} */
+    const mountFail = (msg) => {
+      process.stderr.write(`[cli] failed to mount MCP (cfg.mcp): ${msg}\n`);
+      process.exit(1);
+    };
+    let { servers } = cfg.mcp;
+    if (!servers) {
+      if (typeof cfg.mcp.bridgePath !== 'string') {
+        process.stderr.write('[cli] cfg.mcp must be an inline bridge config ({ servers }) or { bridgePath }\n');
+        process.exit(1);
       }
-      // mkdtemp gives a 0700 dir: server `env` may hold secrets.
-      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bareagent-mcp-'));
-      bridgePath = path.join(tmpDir, 'bridge.json');
-    } else if (cfg.mcp && typeof cfg.mcp.bridgePath === 'string') {
+      const cfgDir = path.resolve(path.dirname(cfgPath));
       const p = path.resolve(cfgDir, cfg.mcp.bridgePath);
       if (p !== cfgDir && !p.startsWith(cfgDir + path.sep)) {
         process.stderr.write(`[cli] cfg.mcp.bridgePath must resolve inside the config directory (${cfgDir}); refusing ${p}\n`);
         process.exit(1);
       }
-      bridgePath = p;
-    } else {
-      process.stderr.write('[cli] cfg.mcp must be an inline bridge config ({ servers }) or { bridgePath }\n');
-      process.exit(1);
+      let text = '';
+      try { text = fs.readFileSync(p, 'utf8'); } catch (/** @type {any} */ err) { mountFail(`cannot read ${p} (${err.code})`); }
+      // The parser's message quotes file content (maybe a secret), so it is not passed on.
+      try { servers = JSON.parse(text)?.servers; } catch { mountFail(`${p} is not valid JSON`); }
+      if (!servers) mountFail(`${p} has no \`servers\``);
     }
-    let mountFailed = false;
-    let mountMsg;
     try {
-      if (tmpDir) {
-        // Inline config is the truth, never a cache: a fresh `discovered` and no `ttl` keep
-        // createMCPBridge from running discovery, which could swap in a same-named HOME server.
-        const inline = { discovered: new Date().toISOString(), servers: cfg.mcp.servers };
-        fs.writeFileSync(bridgePath, JSON.stringify(inline), { mode: 0o600 });
-      }
       mcpBridge = await createMCPBridge({
-        bridgePath,
-        servers: cfg.mcp.servers ? Object.keys(cfg.mcp.servers) : undefined,
+        config: { servers },
         timeout: cfg.mcp.timeout || 15000,
         ...(cfg.mcp.passEnv !== undefined ? { passEnv: cfg.mcp.passEnv } : {}),
         ...(cfg.mcp.cwd !== undefined ? { cwd: cfg.mcp.cwd } : {}),
       });
       tools.push(...mcpBridge.tools);
-    } catch (err) {
-      // Exit AFTER the finally: process.exit() inside the catch would skip it and leak the temp file.
-      mountFailed = true;
-      mountMsg = err.message;
-    } finally {
-      if (tmpDir) { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* best-effort */ } }
-    }
-    if (mountFailed) {
-      process.stderr.write(`[cli] failed to mount MCP (cfg.mcp): ${mountMsg}\n`);
-      process.exit(1);
+    } catch (/** @type {any} */ err) {
+      mountFail(err.message);
     }
   }
 
