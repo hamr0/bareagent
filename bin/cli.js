@@ -32,6 +32,7 @@
 const { createInterface } = require('node:readline');
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { Loop } = require('../src/loop');
 const { Stream } = require('../src/stream');
 const { JsonlTransport } = require('../src/transport-jsonl');
@@ -141,12 +142,13 @@ async function runConfigMode(cfgPath) {
 
       // Headless humanChannel default: warn once, deny safely. Overridden if
       // the config explicitly sets humanChannel (rare in JSON, but supported
-      // via a require path).
+      // via a file path).
       let humanChannel = cfg.gate.humanChannel;
       if (typeof humanChannel === 'string') {
         // Allow `humanChannel: "./my-channel.js"` — load from a file relative to config.
+        // The file is CommonJS (module.exports = fn) or ESM (export default fn).
         // Confine the resolved path to the config directory: a JSON config (data)
-        // must not be able to require() arbitrary code elsewhere on disk (e.g.
+        // must not be able to load arbitrary code elsewhere on disk (e.g.
         // "../../evil.js"), which would execute outside the gate.
         const cfgDir = path.resolve(path.dirname(cfgPath));
         const fnPath = path.resolve(cfgDir, humanChannel);
@@ -155,7 +157,12 @@ async function runConfigMode(cfgPath) {
             `gate.humanChannel must resolve inside the config directory (${cfgDir}); refusing to load ${fnPath}`,
           );
         }
-        humanChannel = require(fnPath);
+        // import() reads the ESM default; require.resolve keeps extensionless paths
+        // working, and the file URL is what import() needs on Windows.
+        humanChannel = (await import(pathToFileURL(require.resolve(fnPath)).href)).default;
+        if (typeof humanChannel !== 'function') {
+          throw new Error(`gate.humanChannel file ${fnPath} does not export a function (module.exports or export default)`);
+        }
       }
       if (typeof humanChannel !== 'function') {
         let warned = false;

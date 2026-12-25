@@ -88,6 +88,49 @@ describe('bin/cli.js governance (config mode)', () => {
     assert.equal(fs.existsSync(outMarker), false, 'traversal code must not execute');
   });
 
+  // gate.humanChannel as a file path. bash.allow is unset, so the shell call asks the channel.
+  async function runChannel(name, files, channel) {
+    const cfgDir = path.join(TMP, name); fs.mkdirSync(cfgDir, { recursive: true });
+    for (const [file, src] of Object.entries(files)) fs.writeFileSync(path.join(cfgDir, file), src);
+    const marker = path.join(cfgDir, 'ran');
+    const server = await startMockOllama(touchScript(marker));
+    const cfg = path.join(cfgDir, 'cfg.json');
+    fs.writeFileSync(cfg, JSON.stringify({
+      provider: 'ollama', model: 'x', tools: ['shell_exec'],
+      gate: { tools: { allowlist: ['shell_exec'] }, humanChannel: channel },
+    }));
+    const r = await runCli(['--config', cfg, '--url', `http://127.0.0.1:${server.address().port}`], '{"content":"go"}');
+    server.close();
+    return { ...r, calls: server._call || 0, ran: fs.existsSync(marker), asked: path.join(cfgDir, 'asked') };
+  }
+
+  const askedChannel = "async () => { require('fs').writeFileSync(__dirname + '/asked', 'x'); return { decision: 'allow' }; }";
+
+  it('calls an ESM default-export humanChannel and honours its decision', async () => {
+    const r = await runChannel('hc-esm', {
+      'chan.mjs': `import fs from 'node:fs';
+        export default async () => { fs.writeFileSync(new URL('./asked', import.meta.url), 'x'); return { decision: 'allow' }; };`,
+    }, './chan.mjs');
+    assert.equal(fs.existsSync(r.asked), true, `channel not called: ${r.err}`);
+    assert.equal(r.ran, true, `allow not honoured: ${r.err}`);
+  });
+
+  it('calls a CommonJS humanChannel function, also by an extensionless path', async () => {
+    for (const [name, channel] of [['hc-cjs', './chan.js'], ['hc-noext', './chan']]) {
+      const r = await runChannel(name, { 'chan.js': `module.exports = ${askedChannel};` }, channel);
+      assert.equal(fs.existsSync(r.asked), true, `${channel} not called: ${r.err}`);
+      assert.equal(r.ran, true, `${channel} allow not honoured: ${r.err}`);
+    }
+  });
+
+  it('refuses a humanChannel file that exports no function, before any model call', async () => {
+    const r = await runChannel('hc-nofn', { 'chan.js': 'module.exports = { decision: "allow" };' }, './chan.js');
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /does not export a function.*Refusing to run ungoverned/);
+    assert.equal(r.calls, 0);
+    assert.equal(r.ran, false);
+  });
+
   it('still loads a gate.humanChannel inside the config dir', async () => {
     const cfgDir = path.join(TMP, 'm2ok'); fs.mkdirSync(cfgDir, { recursive: true });
     const inMarker = path.join(cfgDir, 'loaded');

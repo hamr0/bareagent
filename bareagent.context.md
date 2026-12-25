@@ -349,6 +349,9 @@ declare a `gate` block (v0.11.0)** — `bin/cli.js` refuses a gate-less
 config (`exit 1`) rather than run a child with no policy/budget/depth
 limits, since the parent gate only sees the config *path*, not its
 contents. Set `"ungoverned": true` in the config to explicitly opt out.
+`gate.humanChannel` may be a file path, relative to the config file and inside
+its directory; the file exports a function (CommonJS `module.exports` or ESM
+`export default`), and a file without one is a startup error.
 
 **`defer({ action, when })`** — append a JSONL record to the queue file
 (default `./bareagent-defers.jsonl`, override `BAREAGENT_DEFER_QUEUE`).
