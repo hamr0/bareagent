@@ -1052,6 +1052,7 @@ const mcp = liteCtxMcpBridgeConfig({ root: './child-mem' });   // own-db isolati
 // In the spawn child config (bin/cli.js --config): { provider, model, tools, mcp, gate }
 //   mcp: <the config above>   → child's MCPBridge mounts litectx-mcp; tools join BEFORE gating
 // cfg.mcp also accepts a directory-confined { bridgePath } pointing at a .mcp-bridge.json on disk.
+// Inline form: each server needs a `tools` map, and the config's `ttl`/`discovered` are ignored (no discovery).
 // cfg.mcp.passEnv (optional string[], F109) limits which parent env vars reach the mounted MCP servers
 //   (default: they inherit the child's full env incl. API keys); a bad value exits 1 via the mount error.
 // cfg.mcp.cwd (optional absolute dir) sets the mounted MCP servers' start folder; a bad value exits 1 the same way.

@@ -2,6 +2,19 @@
 
 All notable changes to bare-agent are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **Behaviour change: the CLI ignores `ttl` and `discovered` in an inline `cfg.mcp` config.** The inline servers are always what runs; no discovery happens.
+- **Behaviour change: an inline `cfg.mcp` server without a `tools` map is now a clear error** (exit 1, naming the server) instead of "Cannot convert undefined or null to object".
+
+### Fixed
+
+- **An inline `cfg.mcp` config with no `discovered` date, or an expired one, no longer runs a same-named server from your home MCP configs** in place of the inline one, with all its unlisted tools allowed.
+- **The CLI's temporary MCP bridge file is now private.** It had a predictable name and was readable by other users (server `env` can hold secrets); it now sits in a fresh 0700 directory with mode 0600.
+- **Three test files no longer leave folders in the temp directory.**
+
 ## [0.65.0] - 2026-12-25
 
 ### Changed
