@@ -159,7 +159,17 @@ async function runConfigMode(cfgPath) {
         }
         // import() reads the ESM default; require.resolve keeps extensionless paths
         // working, and the file URL is what import() needs on Windows.
-        humanChannel = (await import(pathToFileURL(require.resolve(fnPath)).href)).default;
+        // A top-level await that never settles drains the event loop, which would exit 0.
+        const onDrain = () => {
+          process.stderr.write(`[cli] gate.humanChannel file ${fnPath} never finished loading. Refusing to run ungoverned (cfg.gate set).\n`);
+          process.exit(1);
+        };
+        process.once('beforeExit', onDrain);
+        try {
+          humanChannel = (await import(pathToFileURL(require.resolve(fnPath)).href)).default;
+        } finally {
+          process.removeListener('beforeExit', onDrain);
+        }
         if (typeof humanChannel !== 'function') {
           throw new Error(`gate.humanChannel file ${fnPath} does not export a function (module.exports or export default)`);
         }

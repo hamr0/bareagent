@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const { mkdtempSync, mkdirSync, rmSync, readFileSync, readdirSync, writeFileSync, chmodSync, statSync, symlinkSync, lstatSync } = fs;
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
+const { spawnSync } = require('node:child_process');
 const Module = require('node:module');
 const { Scheduler } = require('../src/scheduler');
 
@@ -110,30 +111,89 @@ describe('Scheduler', () => {
     assert.deepEqual(ran, ['first']);
   });
 
+  // scheduler.js takes fs apart at load, so stub fs first and then load a fresh copy.
+  const freshScheduler = (t) => {
+    const modulePath = require.resolve('../src/scheduler');
+    const cached = require.cache[modulePath];
+    delete require.cache[modulePath];
+    t.after(() => { require.cache[modulePath] = cached; });
+    return require(modulePath).Scheduler;
+  };
+
+  const failWith = (code) => () => { throw Object.assign(new Error(code), { code }); };
+
   it('a save that fails partway leaves the old file whole and no temp behind', (t) => {
     const file = join(dir, 'jobs.json');
     new Scheduler({ file }).add({ schedule: '1h', action: 'keep me' });
     const before = readFileSync(file);
 
-    // A full disk: part of the data lands, then ENOSPC. scheduler.js takes fs apart at load,
-    // so stub first and load a fresh copy.
+    // A full disk: part of the data lands, then ENOSPC.
     const real = fs.writeFileSync;
     t.mock.method(fs, 'writeFileSync', (path, data, options) => {
       real(path, data.slice(0, 10), options);
       throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
     });
-    const modulePath = require.resolve('../src/scheduler');
-    const cached = require.cache[modulePath];
-    delete require.cache[modulePath];
-    t.after(() => { require.cache[modulePath] = cached; });
-    const Stubbed = require(modulePath).Scheduler;
+    const Stubbed = freshScheduler(t);
 
     assert.throws(() => new Stubbed({ file }).add({ schedule: '1h', action: 'lost' }), { code: 'ENOSPC' });
     assert.deepEqual(readFileSync(file), before);
     assert.deepEqual(readdirSync(dir), ['jobs.json']);
   });
 
+  it('a jobs file that cannot be renamed over (EBUSY, a mount point) is written in place', (t) => {
+    const file = join(dir, 'jobs.json');
+    writeFileSync(file, '[]');
+    t.mock.method(fs, 'renameSync', failWith('EBUSY'));
+    const Stubbed = freshScheduler(t);
+
+    new Stubbed({ file }).add({ schedule: '1h', action: 'saved' });
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).map(j => j.action), ['saved']);
+    assert.deepEqual(readdirSync(dir), ['jobs.json']);
+  });
+
+  it('a failed in-place write after EBUSY throws its own error and leaves no temp', (t) => {
+    const file = join(dir, 'jobs.json');
+    writeFileSync(file, '[]');
+    t.mock.method(fs, 'renameSync', failWith('EBUSY'));
+    const real = fs.writeFileSync;
+    t.mock.method(fs, 'writeFileSync', (path, data, options) => {
+      if (!String(path).endsWith('.tmp')) failWith('ENOSPC')();
+      real(path, data, options);
+    });
+    const Stubbed = freshScheduler(t);
+
+    assert.throws(() => new Stubbed({ file }).add({ schedule: '1h', action: 'lost' }), { code: 'ENOSPC' });
+    assert.deepEqual(readdirSync(dir), ['jobs.json']);
+  });
+
+  it('any other rename failure still throws and keeps the old file', (t) => {
+    const file = join(dir, 'jobs.json');
+    writeFileSync(file, '[]');
+    t.mock.method(fs, 'renameSync', failWith('EPERM'));
+    const Stubbed = freshScheduler(t);
+
+    assert.throws(() => new Stubbed({ file }).add({ schedule: '1h', action: 'lost' }), { code: 'EPERM' });
+    assert.equal(readFileSync(file, 'utf8'), '[]');
+    assert.deepEqual(readdirSync(dir), ['jobs.json']);
+  });
+
   const posixOnly = { skip: process.platform === 'win32' && 'POSIX modes and symlinks' };
+
+  // In a child with a timeout: the save is synchronous, so a loop would hang the test runner.
+  it('a symlink that resolves back to itself fails the save with ELOOP and is kept', posixOnly, () => {
+    const link = join(dir, 'jobs.json');
+    symlinkSync('missing/../jobs.json', link);
+    const script = `
+      const { Scheduler } = require(process.argv[1]);
+      try { new Scheduler({ file: process.argv[2] }).add({ schedule: '1h', action: 'x' }); }
+      catch (err) { process.stdout.write(err.code); }`;
+    const r = spawnSync(process.execPath, ['-e', script, require.resolve('../src/scheduler'), link],
+      { encoding: 'utf8', timeout: 10000 });
+    assert.equal(r.status, 0, `signal=${r.signal} ${r.stderr}`);
+    assert.equal(r.stdout, 'ELOOP');
+    assert.ok(lstatSync(link).isSymbolicLink());
+    assert.deepEqual(readdirSync(dir), ['jobs.json']);
+  });
 
   const useUmask = (t, mask) => {
     const old = process.umask(mask);

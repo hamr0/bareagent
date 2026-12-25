@@ -131,6 +131,16 @@ describe('bin/cli.js governance (config mode)', () => {
     assert.equal(r.ran, false);
   });
 
+  it('refuses a humanChannel file whose top-level await never settles, instead of exiting 0', async () => {
+    const r = await runChannel('hc-hang', {
+      'chan.mjs': 'await new Promise(() => {});\nexport default async () => ({ decision: \'allow\' });',
+    }, './chan.mjs');
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, /never finished loading.*Refusing to run ungoverned/);
+    assert.equal(r.calls, 0);
+    assert.equal(r.ran, false);
+  });
+
   it('still loads a gate.humanChannel inside the config dir', async () => {
     const cfgDir = path.join(TMP, 'm2ok'); fs.mkdirSync(cfgDir, { recursive: true });
     const inMarker = path.join(cfgDir, 'loaded');

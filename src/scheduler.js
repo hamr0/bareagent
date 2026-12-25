@@ -63,7 +63,8 @@ class Scheduler {
 
   /**
    * Write a sibling temp file, then rename it over the jobs file: a failed or killed write
-   * leaves the old file whole. No fsync, so power loss is not covered.
+   * leaves the old file whole. No fsync, so power loss is not covered. A jobs file that is
+   * itself a mount point cannot be renamed over (EBUSY), so it is written in place instead.
    * @param {Job[]} [jobs] - The list to write; defaults to the current one.
    * @private
    */
@@ -79,17 +80,33 @@ class Scheduler {
     } catch (err) {
       if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') throw err;
       // No file yet. Follow a dangling symlink, so its target is created.
-      try {
-        for (;;) target = resolve(realpathSync(dirname(target)), readlinkSync(target));
-      } catch { /* target is not a link */ }
+      for (let hops = 0; ; hops++) {
+        let next;
+        try {
+          next = resolve(realpathSync(dirname(target)), readlinkSync(target));
+        } catch { break; /* target is not a link */ }
+        // resolve() drops `..` lexically, so a link can lead back to itself.
+        if (hops === 40) {
+          throw Object.assign(new Error(`[Scheduler] Too many symbolic links: ${this._file}`), { code: 'ELOOP' });
+        }
+        target = next;
+      }
     }
     const tmp = `${target}.${randomBytes(9).toString('hex')}.tmp`;
+    const json = JSON.stringify(jobs, null, 2);
     try {
       // 'wx' never follows or clobbers a file already at the temp path. Over an existing file,
       // start owner-only and then copy its mode; a new file gets the usual 0666 less the umask.
-      writeFileSync(tmp, JSON.stringify(jobs, null, 2), { flag: 'wx', mode: mode === undefined ? 0o666 : 0o600 });
+      writeFileSync(tmp, json, { flag: 'wx', mode: mode === undefined ? 0o666 : 0o600 });
       if (mode !== undefined) chmodSync(tmp, mode);
-      renameSync(tmp, target);
+      try {
+        renameSync(tmp, target);
+      } catch (err) {
+        if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'EBUSY') throw err;
+        // A mount point: a failed write here can leave the file partly written.
+        writeFileSync(target, json);
+        try { rmSync(tmp, { force: true }); } catch { /* the jobs are saved */ }
+      }
     } catch (err) {
       try { rmSync(tmp, { force: true }); } catch { /* keep the first error */ }
       throw err;
