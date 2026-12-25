@@ -1,6 +1,8 @@
 'use strict';
 
-const { readFileSync, writeFileSync, existsSync } = require('node:fs');
+const { readFileSync, writeFileSync, existsSync, renameSync, rmSync, chmodSync, statSync, realpathSync, readlinkSync } = require('node:fs');
+const { dirname, resolve } = require('node:path');
+const { randomBytes } = require('node:crypto');
 
 /**
  * Time-triggered agent turns. The only way the agent acts without being messaged.
@@ -59,9 +61,39 @@ class Scheduler {
       : 1;
   }
 
-  /** @param {Job[]} [jobs] - The list to write; defaults to the current one. */
+  /**
+   * Write a sibling temp file, then rename it over the jobs file: a failed or killed write
+   * leaves the old file whole. No fsync, so power loss is not covered.
+   * @param {Job[]} [jobs] - The list to write; defaults to the current one.
+   * @private
+   */
   _save(jobs = this._jobs) {
-    if (this._file) writeFileSync(this._file, JSON.stringify(jobs, null, 2));
+    if (!this._file) return;
+    let target = this._file;
+    /** @type {number|undefined} */
+    let mode;
+    try {
+      // Rename onto the real file, so a symlinked jobs file stays a symlink.
+      target = realpathSync(this._file);
+      mode = statSync(target).mode & 0o777;
+    } catch (err) {
+      if (/** @type {NodeJS.ErrnoException} */ (err).code !== 'ENOENT') throw err;
+      // No file yet. Follow a dangling symlink, so its target is created.
+      try {
+        for (;;) target = resolve(realpathSync(dirname(target)), readlinkSync(target));
+      } catch { /* target is not a link */ }
+    }
+    const tmp = `${target}.${randomBytes(9).toString('hex')}.tmp`;
+    try {
+      // 'wx' never follows or clobbers a file already at the temp path. Over an existing file,
+      // start owner-only and then copy its mode; a new file gets the usual 0666 less the umask.
+      writeFileSync(tmp, JSON.stringify(jobs, null, 2), { flag: 'wx', mode: mode === undefined ? 0o666 : 0o600 });
+      if (mode !== undefined) chmodSync(tmp, mode);
+      renameSync(tmp, target);
+    } catch (err) {
+      try { rmSync(tmp, { force: true }); } catch { /* keep the first error */ }
+      throw err;
+    }
   }
 
   /**
@@ -140,6 +172,7 @@ class Scheduler {
     const tick = async () => {
       const now = new Date();
       for (const job of this._jobs) {
+        if (!this._jobs.includes(job)) continue; // removed during this tick
         if (job.status !== 'active') continue;
         if (this._running.has(job.id)) continue;
         if (new Date(job.nextRun) > now) continue;

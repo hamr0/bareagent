@@ -162,6 +162,7 @@ new Scheduler({
 - **`remove(jobId) -> void`**
 - **`list() -> [jobs]`** (copies)
 - `add` and `remove`: if the jobs file cannot be saved, they throw and leave the in-memory job list unchanged
+- The jobs file is saved by writing a temp file and renaming it over the old one, so a failed save keeps the old file. The file's directory must be writable; hard links to the file break; no `fsync`, so power loss is not covered
 - **`start(handler) -> void`** — handler: `async (job) => {}`
 - Job `status`: `'active'`, `'done'`, or `'failed'` (a recurring job that could not be rescheduled; it never runs again, so remove and re-add it)
 - **`stop() -> void`** (idempotent)

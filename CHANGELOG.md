@@ -4,10 +4,16 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 
 ## [Unreleased]
 
+### Changed
+
+- **Behaviour change: the `Scheduler` jobs file is now replaced, not rewritten in place.** Its directory must be writable, not only the file, and a read-only jobs file in a writable directory is now replaced. Hard links to it break, and the new file belongs to the writing user. The mode is kept, and a symlinked jobs file stays a symlink.
+
 ### Fixed
 
 - **A real bareguard `Gate` passed to `wireGate` now type-checks under `strictNullChecks`.** `GateExplanation.rule` was typed `string`, but `gate.explain()` returns `null` on a plain allow, so TypeScript projects got TS2345. Types only.
 - **The CLI (`gate` config) now loads bareguard, which is ESM-only, with `import()` instead of `require()`.**
+- **A failed `Scheduler` save no longer destroys the jobs file.** On a full disk the file was truncated and every job was lost. The new content is now written to a temp file and renamed over the old one. No `fsync`, so power loss is not covered.
+- **A job removed during a `Scheduler` tick no longer runs in that tick.**
 
 ### Docs
 

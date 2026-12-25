@@ -777,7 +777,7 @@ scheduler.start(async (job) => {
 });
 ```
 
-Job `status` is `'active'`, `'done'` (a `once` job that has run) or `'failed'`. A recurring job that cannot be rescheduled (e.g. `cron-parser` missing) becomes `'failed'` and never runs again: `remove(id)` it and `add` it again. That error goes to `onError`, or to `console.warn` when none is set. A job-file save error goes to `onError`, or to `console.warn` when none is set (the file is stale, so a job may run again after a restart). Handler errors go to `onError` (silent without one). None of them stops the tick loop. `add()` and `remove()` are different: if the job file cannot be saved they throw and leave the in-memory job list unchanged.
+Job `status` is `'active'`, `'done'` (a `once` job that has run) or `'failed'`. A recurring job that cannot be rescheduled (e.g. `cron-parser` missing) becomes `'failed'` and never runs again: `remove(id)` it and `add` it again. That error goes to `onError`, or to `console.warn` when none is set. A job-file save error goes to `onError`, or to `console.warn` when none is set (the file is stale, so a job may run again after a restart). Handler errors go to `onError` (silent without one). None of them stops the tick loop. `add()` and `remove()` are different: if the job file cannot be saved they throw and leave the in-memory job list unchanged. A save writes a temp file and renames it over the job file, so a failed save keeps the old file. The file's directory must be writable, not only the file; hard links to the file break; there is no `fsync`, so power loss is not covered.
 
 ## Wiring with Planner + StateMachine
 
