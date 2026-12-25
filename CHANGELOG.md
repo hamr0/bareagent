@@ -2,11 +2,11 @@
 
 All notable changes to bare-agent are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.65.0] - 2026-12-25
 
 ### Changed
 
-- **Behaviour change: the `Scheduler` jobs file is now replaced, not rewritten in place.** In a normal directory, hard links to it break and a read-only jobs file is replaced. The new file belongs to the writing user and, normally, that user's group, and ACLs are not kept, so the group can gain access an ACL gave to a named user. The mode is kept, and a symlinked jobs file stays a symlink. Saving now needs room for a second copy of the file (space and one free inode). Where the file cannot be replaced (a mount point such as a single-file Docker volume, or a directory that is not writable) it is written in place as before; the directory does not have to be writable, but an in-place save that fails, in either case, can damage the file.
+- **Behaviour change: the `Scheduler` jobs file is now replaced, not rewritten in place.** In a normal directory, hard links to it break and a read-only jobs file is replaced. The new file belongs to the writing user and, normally, that user's group, and ACLs are not kept, so the group can gain access an ACL gave to a named user. The mode is kept, and a symlinked jobs file stays a symlink. Saving now needs room for a second copy of the file (space and one free inode), and search permission on every directory above the jobs file, even with a relative path. Where the file cannot be replaced (a mount point such as a single-file Docker volume, or a directory that is not writable) it is written in place as before; the directory does not have to be writable, but an in-place save that fails, in either case, can damage the file.
 - **Behaviour change: a `gate.humanChannel` file that exports no function is now a startup error** (exit 1) instead of a silent auto-deny. So is a file type that Node's `import()` cannot load (e.g. `./chan.handler`), which loaded before, and an ES module whose top-level `await` never settles. If something else keeps the process alive (e.g. a mounted MCP server), the CLI waits on such an `await` instead of exiting.
 
 ### Fixed
