@@ -351,7 +351,7 @@ limits, since the parent gate only sees the config *path*, not its
 contents. Set `"ungoverned": true` in the config to explicitly opt out.
 `gate.humanChannel` may be a file path, relative to the config file and inside
 its directory; the file exports a function (CommonJS `module.exports` or ESM
-`export default`), and a file without one is a startup error.
+`export default`) and is named `.js`, `.cjs` or `.mjs`; a file without one is a startup error.
 
 **`defer({ action, when })`** — append a JSONL record to the queue file
 (default `./bareagent-defers.jsonl`, override `BAREAGENT_DEFER_QUEUE`).
@@ -780,7 +780,7 @@ scheduler.start(async (job) => {
 });
 ```
 
-Job `status` is `'active'`, `'done'` (a `once` job that has run) or `'failed'`. A recurring job that cannot be rescheduled (e.g. `cron-parser` missing) becomes `'failed'` and never runs again: `remove(id)` it and `add` it again. That error goes to `onError`, or to `console.warn` when none is set. A job-file save error goes to `onError`, or to `console.warn` when none is set (the file is stale, so a job may run again after a restart). Handler errors go to `onError` (silent without one). None of them stops the tick loop. `add()` and `remove()` are different: if the job file cannot be saved they throw and leave the in-memory job list unchanged. A save writes a temp file and renames it over the job file, so a failed save keeps the old file. The file's directory must be writable, not only the file; hard links to the file break; there is no `fsync`, so power loss is not covered.
+Job `status` is `'active'`, `'done'` (a `once` job that has run) or `'failed'`. A recurring job that cannot be rescheduled (e.g. `cron-parser` missing) becomes `'failed'` and never runs again: `remove(id)` it and `add` it again. That error goes to `onError`, or to `console.warn` when none is set. A job-file save error goes to `onError`, or to `console.warn` when none is set (the file is stale, so a job may run again after a restart). Handler errors go to `onError` (silent without one). None of them stops the tick loop. `add()` and `remove()` are different: if the job file cannot be saved they throw and leave the in-memory job list unchanged. A save writes a temp file and renames it over the job file, so a failed save keeps the old file. The file's directory must be writable, not only the file; hard links to the file break; there is no `fsync`, so power loss is not covered. A read-only job file in a writable directory is replaced, and the new file belongs to the writing user; the mode is kept and a symlinked job file stays a symlink. A jobs file that is itself a mount point (a single-file Docker volume) cannot be replaced, so every save fails with `EBUSY`; mount its directory instead. A job removed while a tick is running does not start in that tick; a run already started finishes.
 
 ## Wiring with Planner + StateMachine
 

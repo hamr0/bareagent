@@ -159,10 +159,10 @@ new Scheduler({
 (prd.md:2340-2347)
 
 - **`add(job) -> jobId`** — Job: `{ type: 'once'|'recurring', schedule: '2h'|'0 7 * * 1-5', action: string }`
-- **`remove(jobId) -> void`**
+- **`remove(jobId) -> void`** — a job removed during a tick does not start in it (a run already started finishes)
 - **`list() -> [jobs]`** (copies)
 - `add` and `remove`: if the jobs file cannot be saved, they throw and leave the in-memory job list unchanged
-- The jobs file is saved by writing a temp file and renaming it over the old one, so a failed save keeps the old file. The file's directory must be writable; hard links to the file break; no `fsync`, so power loss is not covered
+- The jobs file is saved by writing a temp file and renaming it over the old one, so a failed save keeps the old file. The file's directory must be writable; hard links to the file break; no `fsync`, so power loss is not covered. A jobs file that is itself a mount point (a single-file Docker volume) cannot be replaced, so every save fails with `EBUSY`; mount its directory instead.
 - **`start(handler) -> void`** — handler: `async (job) => {}`
 - Job `status`: `'active'`, `'done'`, or `'failed'` (a recurring job that could not be rescheduled; it never runs again, so remove and re-add it)
 - **`stop() -> void`** (idempotent)
