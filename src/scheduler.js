@@ -2,6 +2,7 @@
 
 const { readFileSync, writeFileSync, existsSync, renameSync, rmSync, chmodSync, statSync, realpathSync } = require('node:fs');
 const { randomBytes } = require('node:crypto');
+const { dirname, join } = require('node:path');
 
 /**
  * Time-triggered agent turns. The only way the agent acts without being messaged.
@@ -80,7 +81,7 @@ class Scheduler {
       writeFileSync(this._file, json); // no old file to protect; the OS follows a dangling link
       return;
     }
-    const tmp = `${target}.${randomBytes(9).toString('hex')}.tmp`;
+    const tmp = join(dirname(target), `.${randomBytes(9).toString('hex')}.tmp`);
     try {
       // 'wx' never follows or clobbers a file already at the temp path.
       writeFileSync(tmp, json, { flag: 'wx', mode: 0o600 });

@@ -151,6 +151,16 @@ describe('Scheduler', () => {
     assert.deepEqual(readdirSync(dir), ['jobs.json']);
   });
 
+  // The temp name must not grow from the jobs file name: 255 bytes is the usual limit.
+  it('a jobs file with a 255-byte name saves twice and leaves no temp behind', () => {
+    const name = `${'j'.repeat(250)}.json`;
+    const sched = new Scheduler({ file: join(dir, name) });
+    sched.add({ schedule: '1h', action: 'first' });
+    sched.add({ schedule: '1h', action: 'second' }); // the file exists now: temp and rename
+    assert.equal(JSON.parse(readFileSync(join(dir, name), 'utf8')).length, 2);
+    assert.deepEqual(readdirSync(dir), [name]);
+  });
+
   it('a failed in-place write after EBUSY throws its own error and leaves no temp', (t) => {
     const file = join(dir, 'jobs.json');
     writeFileSync(file, '[]');

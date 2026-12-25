@@ -162,7 +162,12 @@ new Scheduler({
 - **`remove(jobId) -> void`** — a job removed during a tick does not start in it (a run already started finishes)
 - **`list() -> [jobs]`** (copies)
 - `add` and `remove`: if the jobs file cannot be saved, they throw and leave the in-memory job list unchanged
-- The jobs file is saved by writing a temp file and renaming it over the old one, so a failed save keeps the old file; no `fsync`, so power loss is not covered. In a normal directory the file is replaced: hard links to it break, the new file belongs to the writing user, and a read-only jobs file is replaced. The mode is kept and a symlinked jobs file stays a symlink. Where the file cannot be replaced (a mount point such as a single-file Docker volume, or a directory that is not writable) it is written in place. The directory does not have to be writable, but without that a failed save can damage the file.
+- The jobs file is saved by writing a temp file and renaming it over the old one, so a failed replace keeps the old file; no `fsync`, so power loss is not covered. The first save, with no old file, writes the file directly
+- A replaced file: hard links to it break, and a read-only jobs file is replaced. The mode is kept and a symlinked jobs file stays a symlink. The new file belongs to the writing user and, normally, that user's group (a setgid directory, or macOS, gives it the directory's group). ACLs are not kept, so the file's group can end up with the access the ACL gave to a named user
+- Saving over an existing file in a writable directory needs room for a second copy (space and one free inode); without it the save fails and the old file is kept
+- Where the file cannot be replaced (a mount point such as a single-file Docker volume, or a directory that is not writable) it is written in place, so the directory does not have to be writable. An in-place save that fails, e.g. on a full disk, can damage the file, and the next `new Scheduler` then throws on the damaged JSON. For Docker, mounting the directory instead of the file avoids this
+- A failed first save can leave an empty or partial file, with the same result at the next start
+- A killed process can leave a hidden `.<hex>.tmp` file next to the jobs file (next to the target of a symlinked one); it is safe to delete
 - **`start(handler) -> void`** — handler: `async (job) => {}`
 - Job `status`: `'active'`, `'done'`, or `'failed'` (a recurring job that could not be rescheduled; it never runs again, so remove and re-add it)
 - **`stop() -> void`** (idempotent)
