@@ -424,6 +424,25 @@ describe('Scheduler', () => {
     assert.match(warn.mock.calls[0].arguments[0], /Job 1 failed and will not run again/);
   });
 
+  // With the default 60s interval only the first tick runs inside waitFor's 5s.
+  it('a due job added by a handler during a tick runs in that same tick', async (t) => {
+    const sched = new Scheduler();
+    t.after(() => sched.stop());
+    sched.add({ schedule: '0s', action: 'first' });
+
+    const ran = [];
+    sched.start((job) => {
+      ran.push(job.action);
+      if (job.action !== 'first') return;
+      sched.add({ schedule: '1h', action: 'added' });
+      // Due relative to the tick's own start time, whatever the clock does.
+      sched._jobs.at(-1).nextRun = past();
+    });
+    await waitFor(() => ran.length === 2);
+
+    assert.deepEqual(ran, ['first', 'added']);
+  });
+
   it('overlap prevention skips job still running on next tick', async () => {
     const sched = new Scheduler({ interval: 30 });
     sched.add({ schedule: '0s', action: 'slow', type: 'recurring' });

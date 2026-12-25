@@ -9,6 +9,10 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 - **A real bareguard `Gate` passed to `wireGate` now type-checks under `strictNullChecks`.** `GateExplanation.rule` was typed `string`, but `gate.explain()` returns `null` on a plain allow, so TypeScript projects got TS2345. Types only.
 - **The CLI (`gate` config) now loads bareguard, which is ESM-only, with `import()` instead of `require()`.**
 
+### Docs
+
+- **The `wireGate` examples now load bareguard with `await import('bareguard')`;** it is ESM-only, so `require()` of it fails on Node 22.0-22.11.
+
 ## [0.64.0] - 2026-12-23
 
 ### Fixed

@@ -313,7 +313,7 @@ persistent JSONL*. UNIX figured this out in 1973.
 
 ```javascript
 const { Loop, wireGate } = require('bare-agent');
-const { Gate } = require('bareguard');
+const { Gate } = await import('bareguard');
 const { createSpawnTool, createDeferTool } = require('bare-agent/tools');
 
 const gate = new Gate({
@@ -450,7 +450,7 @@ bulk mode in `errors` — instead of crashing the host. If a `cwd` (bridge-level
 Every tool call (native, MCP, browsing, mobile, user-defined) flows through `Loop.run()`. The `policy` option is the single chokepoint; the recommended wiring delegates every decision to a [bareguard](https://github.com/hamr0/bareguard) `Gate`. Bareguard owns the audit log, budget caps, content rules, fs/net/bash primitives, and humanChannel — bareagent just respects the verdict.
 
 ```javascript
-const { Gate } = require('bareguard');
+const { Gate } = await import('bareguard');
 const { Loop, wireGate } = require('bare-agent');
 const { OpenAI } = require('bare-agent/providers');
 const { createShellTools } = require('bare-agent/tools');
@@ -1480,7 +1480,7 @@ Mobile tools follow the observe-act pattern: action tools auto-return a fresh sn
 > **⚠️ `shell_exec` injection caveat.** `"ls"` passes a base-command allowlist like `args.command.split(/\s+/)[0]`, but so does `"ls;rm -rf /tmp/x"` — the shell runs both. **A base-command allowlist is NOT safe for `shell_exec`.** For policy-gated use, prefer `shell_run({argv})` and allow-list on `args.argv[0]` — there is no shell in that path, so metacharacters are just literal argument bytes. Use `shell_exec` only when the agent needs pipes/redirects/globs, and gate it at a higher level (human approval, narrow intent).
 
 ```javascript
-const { Gate } = require('bareguard');
+const { Gate } = await import('bareguard');
 const { Loop, wireGate } = require('bare-agent');
 const { OpenAI } = require('bare-agent/providers');
 const { createShellTools } = require('bare-agent/tools');
@@ -1577,7 +1577,7 @@ try {
 **Runtime policy (arg-dependent checks).** Static allow/deny in the file handles coarse-grained permissions. For checks that depend on arguments (e.g. deny `send_message` only when `chat_id` matches a specific group), express them in your bareguard `Gate` config — `tools.denyArgPatterns` and `content.denyPatterns` cover most cases, and the `wireGate(gate).policy` adapter applies them to every tool source uniformly:
 
 ```javascript
-const { Gate } = require('bareguard');
+const { Gate } = await import('bareguard');
 const { Loop, wireGate } = require('bare-agent');
 const { createMCPBridge } = require('bare-agent/mcp');
 
