@@ -73,55 +73,50 @@ async function runConfigMode(cfgPath) {
   const tools = await resolveTools(cfg.tools || [], { stream });
 
   // Optional MCP mount (RT-4) — a child config can mount MCP servers (e.g. litectx-mcp, read-only on
-  // its own db) via `cfg.mcp`. Accepts an inline bridge config (`{ servers, ttl }`, as built by
-  // `liteCtxMcpBridgeConfig`) or `{ bridgePath }` pointing at one (confined to the config directory,
-  // same rule as gate.humanChannel). Mounted tools join the set BEFORE gating, so they traverse the
-  // same policy as native tools. `cfg.mcp.passEnv` (string[], optional) restricts which parent env
-  // vars reach the MCP servers (F109); `cfg.mcp.cwd` (absolute dir) sets the servers' start folder; invalid ⇒ the mount-failure exit below. The server `command` runs unsandboxed — same trust as `cfg.tools`.
+  // its own db) via `cfg.mcp`: inline `{ servers }` (as built by `liteCtxMcpBridgeConfig`) or
+  // `{ bridgePath }`, a bridge file confined to the config directory (same rule as gate.humanChannel).
+  // Either is the whole truth, passed in memory: no discovery, nothing written, `ttl`/`discovered`
+  // ignored. Mounted tools join the set BEFORE gating, so they traverse the same policy as native
+  // tools. `cfg.mcp.passEnv` (string[], optional) restricts which parent env vars reach the MCP
+  // servers (F109); `cfg.mcp.cwd` (absolute dir) sets their start folder. The server `command` runs
+  // unsandboxed — same trust as `cfg.tools`.
   /** @type {{ tools: ToolDef[], close: Function } | null} */
   let mcpBridge = null;
   if (cfg.mcp) {
     const { createMCPBridge } = require('../src/mcp-bridge');
-    const os = require('node:os');
-    const cfgDir = path.resolve(path.dirname(cfgPath));
-    let bridgePath;
-    let tmpBridge = null;
-    if (cfg.mcp && typeof cfg.mcp === 'object' && cfg.mcp.servers) {
-      tmpBridge = path.join(os.tmpdir(), `bareagent-mcp-${process.pid}.json`);
-      fs.writeFileSync(tmpBridge, JSON.stringify(cfg.mcp));
-      bridgePath = tmpBridge;
-    } else if (cfg.mcp && typeof cfg.mcp.bridgePath === 'string') {
+    /** @param {string} msg @returns {never} */
+    const mountFail = (msg) => {
+      process.stderr.write(`[cli] failed to mount MCP (cfg.mcp): ${msg}\n`);
+      process.exit(1);
+    };
+    let { servers } = cfg.mcp;
+    if (!servers) {
+      if (typeof cfg.mcp.bridgePath !== 'string') {
+        process.stderr.write('[cli] cfg.mcp must be an inline bridge config ({ servers }) or { bridgePath }\n');
+        process.exit(1);
+      }
+      const cfgDir = path.resolve(path.dirname(cfgPath));
       const p = path.resolve(cfgDir, cfg.mcp.bridgePath);
       if (p !== cfgDir && !p.startsWith(cfgDir + path.sep)) {
         process.stderr.write(`[cli] cfg.mcp.bridgePath must resolve inside the config directory (${cfgDir}); refusing ${p}\n`);
         process.exit(1);
       }
-      bridgePath = p;
-    } else {
-      process.stderr.write('[cli] cfg.mcp must be an inline bridge config ({ servers }) or { bridgePath }\n');
-      process.exit(1);
+      let text = '';
+      try { text = fs.readFileSync(p, 'utf8'); } catch (/** @type {any} */ err) { mountFail(`cannot read ${p} (${err.code})`); }
+      // The parser's message quotes file content (maybe a secret), so it is not passed on.
+      try { servers = JSON.parse(text)?.servers; } catch { mountFail(`${p} is not valid JSON`); }
+      if (!servers) mountFail(`${p} has no \`servers\``);
     }
-    let mountFailed = false;
-    let mountMsg;
     try {
       mcpBridge = await createMCPBridge({
-        bridgePath,
-        servers: cfg.mcp.servers ? Object.keys(cfg.mcp.servers) : undefined,
+        config: { servers },
         timeout: cfg.mcp.timeout || 15000,
         ...(cfg.mcp.passEnv !== undefined ? { passEnv: cfg.mcp.passEnv } : {}),
         ...(cfg.mcp.cwd !== undefined ? { cwd: cfg.mcp.cwd } : {}),
       });
       tools.push(...mcpBridge.tools);
-    } catch (err) {
-      // Exit AFTER the finally: process.exit() inside the catch would skip it and leak the temp file.
-      mountFailed = true;
-      mountMsg = err.message;
-    } finally {
-      if (tmpBridge) { try { fs.unlinkSync(tmpBridge); } catch { /* best-effort */ } }
-    }
-    if (mountFailed) {
-      process.stderr.write(`[cli] failed to mount MCP (cfg.mcp): ${mountMsg}\n`);
-      process.exit(1);
+    } catch (/** @type {any} */ err) {
+      mountFail(err.message);
     }
   }
 

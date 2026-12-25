@@ -33,11 +33,18 @@ before(() => {
   put('.secret/s.txt', 'MARKER_SECRET');
 });
 after(() => fs.rmSync(root, { recursive: true, force: true }));
+const auditDirs = [];
+after(() => { for (const d of auditDirs) fs.rmSync(d, { recursive: true, force: true }); });
+const auditDir = () => {
+  const d = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'explain-audit-'));
+  auditDirs.push(d);
+  return d;
+};
 
 const mkGate = async (extra = {}) => {
   const g = new Gate({
     fs: { readScope: [root], writeScope: [], deny: [path.join(root, '.secret')] },
-    audit: { path: path.join(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'explain-audit-')), 'a.jsonl') },
+    audit: { path: path.join(auditDir(), 'a.jsonl') },
     humanChannel: async () => ({ decision: 'deny' }),
     ...extra,
   });

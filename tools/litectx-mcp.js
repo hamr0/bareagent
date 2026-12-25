@@ -32,13 +32,13 @@ const ADMIN_VERBS = ['index', 'promotions'];
  * @param {string[]} [opts.args=[]] - extra args appended after `--root <root>` (e.g. `--no-embeddings`).
  * @param {boolean} [opts.writable=false] - opt-in: allow remember/forget (still child-db-local).
  * @param {string} [opts.name='litectx'] - server name (tool prefix → `<name>_recall`, …).
- * @param {string} [opts.ttl='24h'] - bridge config TTL.
- * @param {string} [opts.now] - ISO timestamp for `discovered` (default: now). Pre-seed fresh so
- *   `createMCPBridge` skips IDE discovery and connects straight to this curated server.
+ * @param {string} [opts.ttl='24h'] - TTL, used only if you save the config to a bridge file.
+ * @param {string} [opts.now] - ISO timestamp for `discovered` (default: now), used only if you save the
+ *   config to a bridge file: a fresh one skips IDE discovery. `createMCPBridge({ config })` ignores both.
  * @returns {import('../src/mcp-bridge').BridgeConfig}
  * @category integration
  * @when you want to connect a litectx instance to a bareagent runner over the MCP bridge — a curated, child-db-local litectx server
- * @fails read-only by default (opt-in `writable` allows remember/forget); pre-seeding `now` makes createMCPBridge skip IDE discovery and connect straight to this server.
+ * @fails read-only by default (opt-in `writable` allows remember/forget); pass the result as `createMCPBridge({ config })` to connect straight to this server, with no discovery.
  * @example
  *   const cfg = liteCtxMcpBridgeConfig({ root: './child.db' });
  *   const { tools } = await createMCPBridge({ config: cfg });

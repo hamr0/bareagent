@@ -7,7 +7,7 @@
 // are tested against the shipped code path, not a re-implementation of it. No CLI, no network, no
 // API key. The live end-to-end (incl. the `--max-turns` tripwire) is `poc/ba16-native-shipped.mjs`.
 
-const { test, describe } = require('node:test');
+const { test, describe, after } = require('node:test');
 const assert = require('node:assert');
 const net = require('net');
 const { Loop } = require('../src/loop');
@@ -682,9 +682,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const fakeCliDirs = [];
+after(() => { for (const d of fakeCliDirs) fs.rmSync(d, { recursive: true, force: true }); });
+
 /** A stand-in `claude` that prints the given stream-json lines, then optionally hangs. */
 function fakeCli(lines, { hang = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ba17-cli-'));
+  fakeCliDirs.push(dir);
   const p = path.join(dir, 'cli.js');
   fs.writeFileSync(p, `
     process.stdin.resume();

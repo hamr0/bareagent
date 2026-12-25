@@ -32,6 +32,8 @@ before(() => {
   put('gate-audit.jsonl', 'MARKER_AUDIT');
 });
 after(() => fs.rmSync(root, { recursive: true, force: true }));
+const auditDirs = [];
+after(() => { for (const d of auditDirs) fs.rmSync(d, { recursive: true, force: true }); });
 
 const denied = (p) => {
   const r = path.relative(root, p);
@@ -56,6 +58,8 @@ describe('shell_grep canRead (F259)', () => {
   });
 
   it('works with a REAL bareguard gate.allows + fs.deny', async () => {
+    const auditDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'canread-audit-'));
+    auditDirs.push(auditDir);
     const gate = new Gate({
       // bareguard >=0.40: an unset tools.allowlist makes gate.allows() false for EVERY tool, so canRead
       // would prune the whole tree (see the "unset tools.allowlist" test below). canRead probes tool 'shell_grep'.
@@ -67,7 +71,7 @@ describe('shell_grep canRead (F259)', () => {
       },
       budget: { maxCostUsd: 1 },
       limits: { maxTurns: 50 },
-      audit: { path: path.join(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'canread-audit-')), 'a.jsonl') },
+      audit: { path: path.join(auditDir, 'a.jsonl') },
       humanChannel: async () => ({ decision: 'terminate' }),
     });
     await gate.init();

@@ -609,3 +609,80 @@ describe('createMCPBridge — discovery children are reaped when the config writ
     }
   });
 });
+
+describe('createMCPBridge — a bridge file entry without a `tools` map', () => {
+  const { mkdtempSync, rmSync, realpathSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const { spawnSync } = require('node:child_process');
+
+  for (const [label, makeBad] of [['no `tools`', (def) => def], ['a null entry', () => null]]) {
+    it(`${label}: listed in errors and never spawned; the others connect and close() reaps them`, () => {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mcp-notools-')));
+      try {
+        const def = (name) => ({ command: process.execPath, args: [MOCK_SERVER], env: { MOCK_PID_FILE: join(dir, `${name}.pid`) } });
+        const bridgePath = join(dir, 'bridge.json');
+        writeFileSync(bridgePath, JSON.stringify({
+          discovered: new Date().toISOString(), ttl: '1d',
+          servers: { bad: makeBad(def('bad')), ok: { ...def('ok'), tools: { read_file: 'allow' } } },
+        }));
+        const result = join(dir, 'result.json');
+        // A child process with a timeout: a leaked server child hangs it instead of this run.
+        const r = spawnSync(process.execPath, ['-e', `
+          const { createMCPBridge } = require(${JSON.stringify(require.resolve('../src/mcp-bridge'))});
+          createMCPBridge({ bridgePath: ${JSON.stringify(bridgePath)}, timeout: 8000 }).then(async (b) => {
+            await b.close();
+            require('fs').writeFileSync(${JSON.stringify(result)}, JSON.stringify({ servers: b.servers, errors: b.errors }));
+          });
+        `], { cwd: dir, encoding: 'utf8', timeout: 30000 });
+        assert.equal(r.status, 0, r.stderr);
+        assert.deepEqual(JSON.parse(readFileSync(result, 'utf8')), {
+          servers: ['ok'],
+          errors: [{ server: 'bad', error: 'server entry needs a `tools` map, e.g. {"tool_name":"allow"}' }],
+        });
+        assert.equal(existsSync(join(dir, 'bad.pid')), false, 'bad was spawned');
+        const okPid = Number(readFileSync(join(dir, 'ok.pid'), 'utf8'));
+        assert.throws(() => process.kill(okPid, 0), /ESRCH/, 'ok child still alive after close()');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+describe('createMCPBridge — systemContext governance wording', () => {
+  const { mkdtempSync, rmSync, realpathSync } = require('node:fs');
+  const { tmpdir } = require('node:os');
+
+  const OPEN = 'Governance: open (all tools exposed).';
+  const HINT = 'To restrict tools, edit .mcp-bridge.json and set tools to "deny".';
+  const ALL = { read_file: 'allow', write_file: 'allow', delete_file: 'allow', list_dir: 'allow', slow_tool: 'allow' };
+
+  for (const [label, mode, tools, tail] of [
+    ['config, unlisted tools', 'config', { read_file: 'allow' }, ['Governance: filtered.']],
+    ['config, every tool allowed', 'config', ALL, [OPEN]],
+    ['bridge file, every tool allowed', 'file', ALL, [OPEN, HINT]],
+    ['bridge file, an unlisted tool', 'file', { read_file: 'allow' }, ['Governance: filtered.']],
+  ]) {
+    it(label, async () => {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mcp-gov-')));
+      const log = console.log;
+      console.log = () => {};
+      try {
+        const servers = { m: { command: process.execPath, args: [MOCK_SERVER], tools } };
+        const opts = { config: { servers } };
+        if (mode === 'file') {
+          delete opts.config;
+          opts.bridgePath = join(dir, 'bridge.json');
+          writeFileSync(opts.bridgePath, JSON.stringify({ discovered: new Date().toISOString(), ttl: '1d', servers }));
+        }
+        const bridge = await createMCPBridge({ ...opts, timeout: 8000 });
+        await bridge.close();
+        const lines = bridge.systemContext.split('\n');
+        assert.deepEqual(lines.slice(2), tail);
+      } finally {
+        console.log = log;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+});

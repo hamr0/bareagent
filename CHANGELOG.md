@@ -2,6 +2,27 @@
 
 All notable changes to bare-agent are documented here. Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [SemVer](https://semver.org/).
 
+## [0.66.0] - 2026-12-26
+
+### Added
+
+- **`createMCPBridge({ config })`: server definitions and their allow/deny maps passed in memory.** `.mcp-bridge.json` is never read or written and no discovery runs; `discovered`/`ttl` are ignored. It cannot be combined with `allow`, `bridgePath`, `configPaths`, `refresh` or `includeProjectConfig`, and each server needs a `tools` map.
+
+### Changed
+
+- **Behaviour change: the CLI ignores `ttl` and `discovered` in `cfg.mcp`**, inline or from a `bridgePath` file. What you give is what runs; no discovery happens.
+- **Behaviour change: a `cfg.mcp.bridgePath` file is now read-only.** The CLI never refreshes or rewrites it, so new tools on a server are not added to it. A missing or unreadable file, invalid JSON or no `servers` is an error (exit 1) instead of falling back to your home MCP configs.
+- **Behaviour change: a `cfg.mcp` server without a `tools` map is now a clear error** (exit 1, naming the server) instead of "Cannot convert undefined or null to object".
+
+### Fixed
+
+- **The CLI no longer runs a same-named server from your home MCP configs in place of the one in `cfg.mcp`.** This happened when the inline config or `bridgePath` file had no `discovered` date or an expired one; every tool not listed was then allowed, and a `bridgePath` file was rewritten.
+- **The CLI no longer writes a copy of an inline `cfg.mcp` to the temp directory.** The file had a predictable name, was readable by other users and stayed behind if the CLI was killed during the mount (server `env` can hold secrets).
+- **The `liteCtxMcpBridgeConfig` example now works.** `createMCPBridge({ config })` did not exist, so it silently ran your home MCP servers.
+- **A `.mcp-bridge.json` server entry without a `tools` map no longer fails the whole `createMCPBridge` call** with a `TypeError`, leaving other servers' processes running. It is not started and is listed in `errors`; the rest connect. This applies to a file not due for re-discovery (a re-discovery rebuilds the map with every tool "allow").
+- **An MCP bridge's `systemContext` no longer says "open (all tools exposed)" when a tool is hidden because the `tools` map does not name it.**
+- **Test suite: three files no longer leave folders in the temp directory, and the MCP child-reaping tests no longer fail on a loaded machine.**
+
 ## [0.65.0] - 2026-12-25
 
 ### Changed
