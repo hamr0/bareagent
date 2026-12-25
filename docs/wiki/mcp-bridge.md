@@ -72,6 +72,8 @@ To restrict tools, hand-edit the file and flip specific entries from `"allow"` t
 ```
 (usage-guide.md:1078-1083)
 
+Between re-discoveries, a tool the `tools` map does not name is not exposed either (a re-discovery adds it as `"allow"`), and `systemContext` then reads `Governance: filtered.` A server entry without a `tools` map in a file that is not due for re-discovery is not started and is listed in `errors`; the others connect.
+
 The next run respects those edits. A denied tool is excluded at list time — the LLM never even sees it. A refresh (TTL expiry, or `refresh: true`) re-discovers servers but preserves existing deny entries (usage-guide.md:1085).
 
 ## Options
