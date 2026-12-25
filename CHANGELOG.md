@@ -12,6 +12,7 @@ All notable changes to bare-agent are documented here. Format: [Keep a Changelog
 ### Docs
 
 - **The `wireGate` examples now load bareguard with `await import('bareguard')`;** it is ESM-only, so `require()` of it fails on Node 22.0-22.11.
+- **The `Scheduler` constructor example now uses the real `add()` and `start()` shape;** the old one threw.
 
 ## [0.64.0] - 2026-12-23
 

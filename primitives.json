@@ -413,7 +413,7 @@
       "import": "import { Scheduler } from 'bare-agent'",
       "signature": "new Scheduler(options?: SchedulerOptions)",
       "fails": "an errored job routes to the onError handler and never crashes the tick loop; a malformed cron/interval, or a cron schedule without the optional cron-parser package, is rejected when the job is added.",
-      "example": "const sched = new Scheduler({ interval: 60000 });\nsched.add({ id: 'poll', cron: '0 * * * *', run });"
+      "example": "const sched = new Scheduler({ interval: 60000 });\n// type defaults to 'once'; a cron schedule needs the optional cron-parser package\nsched.add({ schedule: '0 * * * *', action: 'poll', type: 'recurring' });\nsched.start(async (job) => console.log(job.action));"
     },
     {
       "name": "SkillRegistry",

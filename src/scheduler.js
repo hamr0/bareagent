@@ -38,7 +38,9 @@ class Scheduler {
    * @fails an errored job routes to the onError handler and never crashes the tick loop; a malformed cron/interval, or a cron schedule without the optional cron-parser package, is rejected when the job is added.
    * @example
    *   const sched = new Scheduler({ interval: 60000 });
-   *   sched.add({ id: 'poll', cron: '0 * * * *', run });
+   *   // type defaults to 'once'; a cron schedule needs the optional cron-parser package
+   *   sched.add({ schedule: '0 * * * *', action: 'poll', type: 'recurring' });
+   *   sched.start(async (job) => console.log(job.action));
    */
   constructor(options = {}) {
     this._file = options.file || null;
