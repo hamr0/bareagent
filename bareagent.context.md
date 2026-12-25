@@ -352,7 +352,9 @@ contents. Set `"ungoverned": true` in the config to explicitly opt out.
 `gate.humanChannel` may be a file path, relative to the config file and inside
 its directory; the file exports a function (CommonJS `module.exports` or ESM
 `export default`). A file without one, or a file type that Node's `import()` cannot load
-(e.g. `./chan.handler`), is a startup error.
+(e.g. `./chan.handler`), is a startup error. So is an ES module whose top-level `await` never
+settles; if something else keeps the process alive (e.g. a mounted MCP server), the CLI waits
+on it instead of exiting.
 
 **`defer({ action, when })`** — append a JSONL record to the queue file
 (default `./bareagent-defers.jsonl`, override `BAREAGENT_DEFER_QUEUE`).
